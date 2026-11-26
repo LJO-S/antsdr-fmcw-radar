@@ -21,6 +21,9 @@ SV_ACROSS = 10.0  # init: std of velocity across line of sight [m/s]
 SNR_NOMINAL_DB = 13.0  # R fallback when detection has no usable snr_db (~4 deg)
 RANGE_MIN = 1e-6  # m, floor on EKF radial range: no div by zero at radar
 
+# Helpers
+div_by_sqrt_2 = 1 / np.sqrt(2)
+
 
 def safe_range(a_x, a_y):
     """
@@ -282,6 +285,21 @@ class CvExtendedKalmanFilter:
 
     GATE = GATE_3DOF
 
+    @property
+    def state(self):
+        return self.x
+
+    @property
+    def cov(self):
+        return self.P
+
+    @staticmethod
+    def z_of(a_det):
+        """
+        Measurement vector [r, theta, v_r] of detection
+        """
+        return np.array([a_det["r"], math.radians(a_det["theta"]), a_det["v"]])
+
     def __init__(self, a_cfg: RadarConfig):
         # Process noise: std of random accel [m/s^2]
         self.sr = a_cfg.TRACK_STD_R
@@ -291,18 +309,14 @@ class CvExtendedKalmanFilter:
         # Range-Doppler coupling [s], circular velocity span, fixed per config
         self.k = a_cfg.CHIRP_FC_HZ * a_cfg.T_EFF / a_cfg.CHIRP_BW_HZ
         self.vmax = a_cfg.MAX_VELOCITY
+
         # State [x, y, vx, vy] and covariance; set by init()
-        self.x = np.zeros((4,))
-        self.P = np.zeros((4, 4))
+        self.x = None
+        self.P = None
 
         self.nis = 0.0
 
-    @staticmethod
-    def z_of(a_det):
-        """
-        Measurement vector [r, theta, v_r] of detection
-        """
-        return np.array([a_det["r"], math.radians(a_det["theta"]), a_det["v"]])
+        self.R = np.eye(3)  # placeholder
 
     def init(self, a_det):
         """
@@ -330,8 +344,11 @@ class CvExtendedKalmanFilter:
         P_pos = Rot @ np.diag([sr**2, (r * sth) ** 2]) @ Rot.T
         P_vel = Rot @ np.diag([sv**2, SV_ACROSS**2]) @ Rot.T
 
+        self.P = np.zeros((4, 4))
         self.P[:2, :2] = P_pos
         self.P[2:, 2:] = P_vel
+
+        self.R = R
 
     def predict(self, dt):
         # State transition matrix for constant velocity
@@ -341,6 +358,25 @@ class CvExtendedKalmanFilter:
         # Process noise covariance
         Q = self.process_noise(dt)
         self.P = F @ self.P @ F.T + Q
+
+    @classmethod
+    def predict_batch(cls, filters, dt):
+        """
+        Batched predict
+        """
+        f0 = filters[0]
+        F = np.array([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]])
+        Q = f0.process_noise(dt=dt)
+
+        # Stack x
+        x = np.array([f.x for f in filters])  # (n, 4)
+        # Stack P
+        P = np.array([f.P for f in filters])  # (n, 4, 4)
+
+        x = x @ F.T
+        P = F @ P @ F.T + Q
+        for f, xi, Pi in zip(filters, x, P):
+            f.x, f.P = xi, Pi
 
     def process_noise(self, dt):
         """
@@ -361,23 +397,26 @@ class CvExtendedKalmanFilter:
         Jacobian of radar measurement function h(x) at state x.
         Includes coupling coefficient
         From TI's guide: "Tracking radar targets with multiple reflection points"
+
+        The '...' is due to being able to process batches of data
         """
-        x_, y, vx, vy = x
+        x_, y, vx, vy = (x[..., i] for i in range(4))
         r = safe_range(x_, y)
         r2 = r * r
 
-        H = np.zeros((3, 4))
-        H[0, 0] = x_ / r
-        H[0, 1] = y / r
-        H[1, 0] = y / r2
-        H[1, 1] = -x_ / r2
-        H[2, 0] = y * (vx * y - vy * x_) / (r2 * r)
-        H[2, 1] = x_ * (vy * x_ - vx * y) / (r2 * r)
-        H[2, 2] = x_ / r
-        H[2, 3] = y / r
+        H = np.zeros(np.broadcast(x_, c).shape + (3, 4))
+        H[..., 0, 0] = x_ / r
+        H[..., 0, 1] = y / r
+        H[..., 1, 0] = y / r2
+        H[..., 1, 1] = -x_ / r2
+        H[..., 2, 0] = y * (vx * y - vy * x_) / (r2 * r)
+        H[..., 2, 1] = x_ * (vy * x_ - vx * y) / (r2 * r)
+        H[..., 2, 2] = x_ / r
+        H[..., 2, 3] = y / r
 
-        # Add range coupling
-        H[0] += c * H[2]
+        # Adjust for range coupling
+        c_col = np.asarray(c)[..., None]
+        H[..., 0, :] += c_col * H[..., 2, :]
 
         return H
 
@@ -393,7 +432,7 @@ class CvExtendedKalmanFilter:
         r = safe_range(x_, y)
         r_dot = (x_ * vx + y * vy) / r
         theta = np.arctan2(x_, y)
-        return np.stack([r + c * r_dot, theta, r_dot], axis=-1)
+        return np.stack(np.broadcast_arrays(r + c * r_dot, theta, r_dot), axis=-1)
 
     def innovation(self, a_det):
         """
@@ -432,7 +471,63 @@ class CvExtendedKalmanFilter:
         # Joseph form keeps symmetry and positive under rounding
         I_KH = np.eye(4) - K @ H
         self.P = I_KH @ self.P @ I_KH.T + K @ R @ K.T
+        self.R = R
         self.nis = d2(y, S)
+
+    @classmethod
+    def update_batch(cls, a_filters, a_dets):
+        """
+        Update several filter states with multiple detections.
+        NIS in self.nis
+        """
+        f0 = a_filters[0]
+        # Stack x & P
+        x = np.array([f.x for f in a_filters])  # (n,4)
+        P = np.array([f.P for f in a_filters])  # (n,4,4)
+        # Stack detections
+        z = np.array([f0.z_of(d) for d in a_dets])  # (n,3)
+        # z = f0.z_of(a_dets) # (n,3)
+        # Get coupling
+        _c = [f0._c(d["kind"]) for d in a_dets]  # (n,)
+
+        R = f0._R_batch(a_dets)  # (n,3,3)
+
+        # Measurement function
+        hx = f0.h(x, _c)
+        # Innovation
+        y = z - hx
+        # wrap theta
+        y[:, 1] = (y[:, 1] + np.pi) % (2 * np.pi) - np.pi
+        # wrap vel
+        y[:, 2] = (y[:, 2] + f0.vmax) % (2 * f0.vmax) - f0.vmax
+
+        # Covariance S = HPH' + R
+        H = f0.jacobian_h(x, _c)
+        S = H @ P @ H.swapaxes(-1, -2) + R
+
+        # Kalman Gain = PH'Si
+        # (transpose trick, S & P are symmetric)
+        K = np.linalg.solve(S, H @ P).swapaxes(-1, -2)  #  (n,4,3)
+
+        # New state
+        x_new = x + (K @ y[..., None])[..., 0]
+
+        # New P
+        # Joseph form: P = (I - KH)P(I-KH)' + KRK'
+        I_KH = np.eye(4) - K @ H
+        P_new = I_KH @ P @ I_KH.swapaxes(-1, -2) + K @ R @ K.swapaxes(-1, -2)
+
+        # Calc NIS
+        nis = np.einsum("ni,ni->n", y, np.linalg.solve(S, y[..., None])[..., 0])
+
+        # Save new values
+        for f, xi, Pi, ni, Ri in zip(a_filters, x_new, P_new, nis.tolist(), R):
+            f.x, f.P, f.nis, f.R = xi, Pi, ni, Ri
+
+        # Returnus
+        v = hx[:, 2] + y[:, 2]
+        r = z[:, 0] - _c * v
+        return v, r, nis
 
     def _R(self, a_det):
         """
@@ -445,9 +540,34 @@ class CvExtendedKalmanFilter:
         cos_th = max(math.cos(math.radians(a_det["theta"])), 0.5)
         s_th = 1.0 / (math.pi * cos_th * math.sqrt(snr))
         if a_det["kind"] == "both":
-            s_th /= math.sqrt(2)
+            s_th *= div_by_sqrt_2
         s_th = max(s_th, math.radians(self.sth_min))  # floor
         return np.diag([self.sr**2, s_th**2, self.sv**2])
+
+    def _R_batch(self, a_dets):
+        snr_db = np.array([d.get("snr_db", np.nan) for d in a_dets], dtype=float)
+        theta = np.array([d["theta"] for d in a_dets])
+        both = np.array([d["kind"] == "both" for d in a_dets])
+
+        # Fallback
+        snr_db = np.where(np.isfinite(snr_db), snr_db, SNR_NOMINAL_DB)
+
+        snr = 10.0 ** (snr_db / 10)
+        cos_th = np.maximum(np.cos(np.radians(theta)), 0.5)
+        s_th = 1.0 / (np.pi * cos_th * np.sqrt(snr))
+
+        # div by sqrt(2) where both
+        s_th = np.where(both, s_th * div_by_sqrt_2, s_th)
+
+        # Floor
+        s_th = np.maximum(s_th, np.radians(self.sth_min))
+
+        R = np.zeros((len(a_dets), 3, 3))
+        R[:, 0, 0] = self.sr**2
+        R[:, 1, 1] = s_th**2
+        R[:, 2, 2] = self.sv**2
+
+        return R
 
     def _c(self, a_kind):
         """
@@ -854,4 +974,82 @@ def d2(y, S):
 
 
 if __name__ == "__main__":
-    print("Hello world! :-D")
+    print("Hello world! :D")
+
+    import numpy as np, tests.test_tracking as T
+    from common.config import RadarConfig
+    from common.tracking import CvExtendedKalmanFilter as E
+
+    cfg = RadarConfig()
+    rng = np.random.default_rng(1)
+
+    def det(k):
+        return {
+            "r": rng.uniform(50, 200),
+            "theta": rng.uniform(-40, 40),
+            "v": rng.uniform(-15, 15),
+            "kind": k,
+            "snr_db": rng.uniform(8, 25),
+        }
+
+    fs = [E(cfg) for _ in range(5)]
+    for f, k in zip(fs, ["up", "down", "both", "up", "both"]):
+        f.init(det(k))
+    for f in fs:
+        f.predict(0.065)
+    ds = [det(k) for k in ["up", "down", "both", "up"]]
+
+    A = False
+    B = True
+    C = False
+    D = False
+    _E = False
+
+    # ------------
+    # Check A:
+    # ------------
+    if A:
+        ref = [T.ekf_ref_predict(cfg, f.x, f.P, 0.07) for f in fs]
+        E.predict_batch(fs, 0.07)
+
+        rv = True
+        for i in range(5):
+            rv = (
+                (np.allclose(ref[i][0], fs[i].x))
+                and (np.allclose(ref[i][1], fs[i].P))
+                and rv
+            )
+        if rv:
+            print("Success!")
+        else:
+            print("Fail!")
+
+    # ------------
+    # Check B:
+    # ------------
+    if B:
+        pr = list(zip(fs[:4], ds))
+        # x, P, nis, v, r
+        ref = [T.ekf_ref_update(cfg, fs[0], f.x, f.P, d) for f, d in pr]
+        v, r, nis = E.update_batch(fs[:4], ds)
+
+        # print(ref[0])
+        # print(fs[0].x, fs[0].P, nis[0], v[0], r[0])
+        print(ref[0][0])
+        print(fs[0].x)
+
+        rv = True
+        for i in range(4):
+            print(i)
+            rv = (
+                (np.allclose(ref[i][0], fs[i].x))
+                and (np.allclose(ref[i][1], fs[i].P))
+                and (np.allclose(ref[i][2], nis[i]))
+                and (np.allclose(ref[i][3], v[i]))
+                and (np.allclose(ref[i][4], r[i]))
+                and rv
+            )
+        if rv:
+            print("Success!")
+        else:
+            print("Fail!")
