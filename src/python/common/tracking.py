@@ -10,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 from scipy.optimize import linear_sum_assignment
 
-from common.config import c, RadarConfig
+from common.config import c as C_LIGHT, RadarConfig
 from common.dsp import NMS_SIZE
 
 # chi-square, 99 %
@@ -360,22 +360,22 @@ class CvExtendedKalmanFilter:
         self.P = F @ self.P @ F.T + Q
 
     @classmethod
-    def predict_batch(cls, filters, dt):
+    def predict_batch(cls, a_filters, a_dt):
         """
         Batched predict
         """
-        f0 = filters[0]
-        F = np.array([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]])
-        Q = f0.process_noise(dt=dt)
+        f0 = a_filters[0]
+        F = np.array([[1, 0, a_dt, 0], [0, 1, 0, a_dt], [0, 0, 1, 0], [0, 0, 0, 1]])
+        Q = f0.process_noise(dt=a_dt)
 
         # Stack x
-        x = np.array([f.x for f in filters])  # (n, 4)
+        x = np.array([f.x for f in a_filters])  # (n, 4)
         # Stack P
-        P = np.array([f.P for f in filters])  # (n, 4, 4)
+        P = np.array([f.P for f in a_filters])  # (n, 4, 4)
 
         x = x @ F.T
         P = F @ P @ F.T + Q
-        for f, xi, Pi in zip(filters, x, P):
+        for f, xi, Pi in zip(a_filters, x, P):
             f.x, f.P = xi, Pi
 
     def process_noise(self, dt):
@@ -478,7 +478,7 @@ class CvExtendedKalmanFilter:
     def update_batch(cls, a_filters, a_dets):
         """
         Update several filter states with multiple detections.
-        NIS in self.nis
+        Returns (v, r, nis)
         """
         f0 = a_filters[0]
         # Stack x & P
@@ -488,7 +488,7 @@ class CvExtendedKalmanFilter:
         z = np.array([f0.z_of(d) for d in a_dets])  # (n,3)
         # z = f0.z_of(a_dets) # (n,3)
         # Get coupling
-        _c = [f0._c(d["kind"]) for d in a_dets]  # (n,)
+        _c = np.array([f0._c(d["kind"]) for d in a_dets])  # (n,)
 
         R = f0._R_batch(a_dets)  # (n,3,3)
 
@@ -591,6 +591,85 @@ class CvExtendedKalmanFilter:
         x = np.array([f.x for f in a_filters])  # (n, 4)
         r = safe_range(x[:, 0], x[:, 1])
         return r, (x[:, 0] * x[:, 2] + x[:, 1] * x[:, 3]) / r
+
+    @classmethod
+    def d2_matrix(cls, a_filters, a_dets):
+        f0 = a_filters[0]
+        x = np.array([f.x for f in a_filters])  # (n_f,4)
+        P = np.array([f.P for f in a_filters])  # (n_f,4,4)
+        # h, H without coupling, once per filter
+        h0 = f0.h(x, 0.0)  # (n_f,3)
+        H0 = f0.jacobian_h(x, 0.0)  # (n_f,3,4)
+
+        z = np.array([f0.z_of(d) for d in a_dets])  # (n_d,3)
+
+        # Sizes
+        n_f = len(a_filters)
+        n_d = len(a_dets)
+
+        # Predicted z per pair, coupling added to range
+        coupling = np.array([f0._c(d["kind"]) for d in a_dets])  # (n_d,)
+        zp = np.broadcast_to(h0[:, None], (n_f, n_d, 3)).copy()
+        zp[..., 0] += coupling[None, :] * h0[:, None, 2]
+
+        # H per pair, coupling added to range row
+        H = np.broadcast_to(H0[:, None], (n_f, n_d, 3, 4)).copy()
+        H[..., 0, :] += coupling[None, :, None] * H0[:, None, 2, :]
+
+        # Innovation
+        y = z[None] - zp  # (n_f,n_d,3)
+
+        # Wrap angle and velocity
+        y[..., 1] = (y[..., 1] + np.pi) % (2 * np.pi) - np.pi
+        y[..., 2] = (y[..., 2] + f0.vmax) % (2 * f0.vmax) - f0.vmax
+
+        # S = HPH' + R
+        R = f0._R_batch(a_dets=a_dets)  # (n_d,3,3)
+        S = H @ P[:, None] @ H.swapaxes(-1, -2) + R[None]  # (n_f,n_d,3,3)
+
+        # d2 = y' S^-1 y
+        return np.einsum(
+            "fdi,fdi->fd", y, np.linalg.solve(S, y[..., None])[..., 0]
+        )  # (n_f,n_d)
+
+    @classmethod
+    def pair_d2(cls, a_filters):
+        """
+        Squared Mahalanobis distance between predicted measurements of every filter
+        pair, (n, n): y = h_a - h_b (theta, v wrapped), S = S_a + S_b, S_i = H P H' + R,
+        h and H without coupling, R = last detection's.
+        """
+        f0 = a_filters[0]
+        x = np.array([f.x for f in a_filters])  # (n, 4)
+        P = np.array([f.P for f in a_filters])  # (n, 4, 4)
+        # h, H without coupling, once per filter
+        h0 = f0.h(x, 0.0)  # (n,3)
+        H0 = f0.jacobian_h(x, 0.0)  # (n,3,4)
+
+        # Per-track covariance, S_i = H P H' + R
+        S_i = H0 @ P @ H0.swapaxes(-1, -2) + np.array(
+            [f.R for f in a_filters]
+        )  # (n, 3, 3)
+
+        # Pair difference
+        y = h0[:, None] - h0[None]  # (n, n, 3)
+
+        # Wrap angle and velocity
+        y[..., 1] = (y[..., 1] + np.pi) % (2 * np.pi) - np.pi
+        y[..., 2] = (y[..., 2] + f0.vmax) % (2 * f0.vmax) - f0.vmax
+
+        # Pair covariance
+        S = S_i[:, None] + S_i[None]
+
+        # distance
+        return np.einsum("pqi,pqi->pq", y, np.linalg.solve(S, y[..., None])[..., 0])
+
+    def stop_if_slow(self, a_vbin):
+        """
+        Zero velocity inside MTI notch (stopped target doesnt drift)
+        """
+        if math.hypot(self.x[2], self.x[3]) < a_vbin:
+            self.x[2:] = 0.0
 
 
 # ===================================================================================
@@ -718,8 +797,8 @@ class Tracker:
         self._cap_warned = False
         # Velocity bin, MTI notch one bin wide
         t_rep = a_cfg.LEGS_PER_PERIOD * a_cfg.T_EFF
-        self.vbin = (c / a_cfg.CHIRP_FC_HZ) / (2 * t_rep * a_cfg.CHIRP_REPS)
-        self.rbin = c / (2 * a_cfg.CHIRP_BW_HZ)
+        self.vbin = (C_LIGHT / a_cfg.CHIRP_FC_HZ) / (2 * t_rep * a_cfg.CHIRP_REPS)
+        self.rbin = C_LIGHT / (2 * a_cfg.CHIRP_BW_HZ)
 
         # pick filter class
         self.filter_cls = CvKalmanFilter
@@ -999,11 +1078,11 @@ if __name__ == "__main__":
         f.predict(0.065)
     ds = [det(k) for k in ["up", "down", "both", "up"]]
 
-    A = False
+    A = True
     B = True
-    C = False
-    D = False
-    _E = False
+    C = True
+    D = True
+    _E = True
 
     # ------------
     # Check A:
@@ -1020,9 +1099,9 @@ if __name__ == "__main__":
                 and rv
             )
         if rv:
-            print("Success!")
+            print("A:Success!")
         else:
-            print("Fail!")
+            print("A:Fail!")
 
     # ------------
     # Check B:
@@ -1033,14 +1112,8 @@ if __name__ == "__main__":
         ref = [T.ekf_ref_update(cfg, fs[0], f.x, f.P, d) for f, d in pr]
         v, r, nis = E.update_batch(fs[:4], ds)
 
-        # print(ref[0])
-        # print(fs[0].x, fs[0].P, nis[0], v[0], r[0])
-        print(ref[0][0])
-        print(fs[0].x)
-
         rv = True
         for i in range(4):
-            print(i)
             rv = (
                 (np.allclose(ref[i][0], fs[i].x))
                 and (np.allclose(ref[i][1], fs[i].P))
@@ -1050,6 +1123,64 @@ if __name__ == "__main__":
                 and rv
             )
         if rv:
-            print("Success!")
+            print("B:Success!")
         else:
-            print("Fail!")
+            print("B:Fail!")
+
+    # ------------
+    # Check C:
+    # ------------
+    if C:
+        states = [(f.x, f.P) for f in fs]
+        ref = T.ekf_ref_d2_matrix(cfg, fs[0], states, ds)  # (n_f, n_d)
+        D2 = E.d2_matrix(a_filters=fs, a_dets=ds)
+
+        # print(D2.shape, np.abs(D2 - ref).max())
+        if D2.shape == ref.shape and np.allclose(D2, ref):
+            print("C:Success!")
+        else:
+            print("C:Fail!")
+
+    # ------------
+    # Check D:
+    # ------------
+    if D:
+        states = [(f.x, f.P) for f in fs]
+        ref = T.ekf_ref_pair_d2(cfg, fs[0], [(f.x, f.P, f.R) for f in fs])
+        D2 = E.pair_d2(a_filters=fs)
+
+        # print(D2.shape, np.abs(D2 - ref).max())
+        if D2.shape == ref.shape and np.allclose(D2, ref):
+            print("D:Success!")
+        else:
+            print("D:Fail!")
+
+    # ------------
+    # Check E:
+    # ------------
+    if _E:
+        g = E(cfg)
+        g.init(det("both"))
+        vbin = 1.0
+        pos = g.x[:2].copy()
+
+        # Slow: velocity zeroed, position kept
+        g.x[2:] = [0.1, 0.1]
+        g.stop_if_slow(vbin)
+        slow = np.all(g.x[2:] == 0.0) and np.allclose(g.x[:2], pos)
+
+        # Fast: unchanged
+        g.x[2:] = [5.0, 5.0]
+        g.stop_if_slow(vbin)
+        fast = np.allclose(g.x[2:], [5.0, 5.0])
+
+        # Sideways (v_r = 0, speed high): unchanged
+        g.x[:2] = [0.0, 100.0]
+        g.x[2:] = [5.0, 0.0]
+        g.stop_if_slow(vbin)
+        side = np.allclose(g.x[2:], [5.0, 0.0])
+
+        if slow and fast and side:
+            print("E:Success!")
+        else:
+            print("E:Fail!")

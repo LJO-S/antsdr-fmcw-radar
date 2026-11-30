@@ -165,7 +165,7 @@ moved to Part L 2026-11-05.
 
 Spec: `docs/AntSDR_Phase7_Tracking_Guide.md` ("G7" = its sections). Split out of
 Phase 6 on 2026-11-05. L0-L5 run now; L6 waits on K6 and K11. The `20261102-19*`
-reference sessions (spur test, L1 check) are on the laptop, not the desktop.
+reference sessions (spur test, L1 check) are on the laptop and the desktop.
 
 - [x] L0 - reading + exercises (G7 4, 2026-11-09): `scripts/tracking/`. GNN is enough;
       EKF for L5 with `sa` 10. Results in G7 4.
@@ -183,17 +183,127 @@ reference sessions (spur test, L1 check) are on the laptop, not the desktop.
       track colours, MTI, Record, RE-CONFIGURE incl. a failing one, playback with seek OK.
       Sawtooth 40.6 / 42.3 / 44.3 CPIs/s on Tracks / Signal / History, under L3's 45.8:
       accepted (G7 8.1).
-- [ ] L5 - tracker in (x, y) (G7 9)
-  - EKF `[x, y, vx, vy]` on (r, theta, v_r), `sa` 10; R per detection from `snr_db`;
-    gate 11.34
-  - Done: tests (l)-(o) pass or are resolved via G7 10; `theta0` fake targets on the PPI
-  - Gaps found 2026-11-12 (G7 9.1, 9.2):
-  - [ ] Stop-coast: the MTI notch is on radial speed. Zero the velocity only when
-        `hypot(vx, vy)` is under one bin; otherwise coast on the velocity
-  - [ ] `theta` arrives in degrees; clamp `cos(theta)` at 0.5 in sigma_theta
-  - [ ] `TRACK_STD_THETA_MIN_DEG` (0.5) as a config field: L6b tunes it, expect 1-2 deg
-  - [ ] Run (l)-(o) at the recorded rates (~23 CPIs/s TDM, ~14 triangle + TDM), (o) with
-        MTI on and off
+- [ ] L5 - tracker in (x, y) (G7 9): EKF `[x, y, vx, vy]` on (r, theta, v_r), `sa` 10,
+      R per detection, gate 11.34. Done when (l)-(o) pass or are resolved via G7 10 and
+      `theta0` fake targets track live on the PPI. Run all commands from `src/python`,
+      venv on.
+  - [x] 0 - Tracker filter-agnostic (`rv`, `rv_batch`, `stop_if_slow`, `filter_cls`, `GATE`)
+  - [x] 1 - config `TRACK_STD_A_XY`, `TRACK_STD_THETA_MIN_DEG`
+  - [x] 2 - one-filter `CvExtendedKalmanFilter` + filter tests: jacobian, init, missing
+        SNR, (l), (n) (from 7.5 s, one-sided)
+  - [ ] 3 - batch the EKF, same pattern as KF. Do A-F in order, run each check before the
+        next. `T.ekf_ref_*` (in `test_tracking.py`) are independent of the filter: a
+        mismatch is a bug in the new code (print `np.abs(a - b).max()`)
+    - [x] `h`, `jacobian_h` take leading dims; `safe_range` guard; `state` / `cov`;
+          `self.R` in `init`; `_R_batch`. Tested
+    - REPL setup (`src/python`, venv on). Restart the REPL after edits. Compute the
+      reference BEFORE the batch call, which mutates the filters:
+      ```python
+      import numpy as np, tests.test_tracking as T
+      from common.config import RadarConfig
+      from common.tracking import CvExtendedKalmanFilter as E
+      cfg = RadarConfig(); rng = np.random.default_rng(1)
+      def det(k): return {"r": rng.uniform(50,200), "theta": rng.uniform(-40,40), "v": rng.uniform(-15,15), "kind": k, "snr_db": rng.uniform(8,25)}
+      fs = [E(cfg) for _ in range(5)]
+      for f, k in zip(fs, ["up","down","both","up","both"]): f.init(det(k))
+      for f in fs: f.predict(0.065)
+      ds = [det(k) for k in ["up","down","both","up"]]
+      ```
+    - [x] A `predict_batch(filters, dt)`: classmethod, `f0 = filters[0]`, 4x4 `F`,
+          `Q = f0.process_noise(dt)`; stack `x` (n, 4), `P` (n, 4, 4); `x = x @ F.T`,
+          `P = F @ P @ F.T + Q`; write back per filter
+      - Check: `ref = [T.ekf_ref_predict(cfg, f.x, f.P, 0.07) for f in fs]`;
+        `E.predict_batch(fs, 0.07)`; each `f.x`, `f.P` `np.allclose` to `ref[i]` (1e-10)
+    - [x] B `update_batch(filters, dets) -> (v, r, nis)`, one detection per filter:
+      - stack `x` (n, 4), `P` (n, 4, 4), `z = [f0.z_of(d)]` (n, 3),
+        `c = [f0._c(d["kind"])]` (n,), `R = f0._R_batch(dets)` (n, 3, 3)
+      - `hx = f0.h(x, c)`, `y = z - hx`; wrap `y[:, 1]` to [-pi, pi), `y[:, 2]` to
+        [-vmax, vmax)
+      - `H = f0.jacobian_h(x, c)`, `S = H @ P @ H.swapaxes(-1, -2) + R`
+      - `K = np.linalg.solve(S, H @ P).swapaxes(-1, -2)` (n, 4, 3): transpose trick,
+        S and P symmetric
+      - `x_new = x + (K @ y[..., None])[..., 0]`; 
+      
+      Joseph:
+        `I_KH = np.eye(4) - K @ H`,
+        `P_new = I_KH @ P @ I_KH.swapaxes(-1, -2) + K @ R @ K.swapaxes(-1, -2)`
+      - `nis = np.einsum("ni,ni->n", y, np.linalg.solve(S, y[..., None])[..., 0])`
+      - write back `f.x`, `f.P`, `f.nis`, `f.R = R[i]` (new arrays, no in-place `+=`)
+      - return `v = hx[:, 2] + y[:, 2]`, `r = z[:, 0] - c * v`, `nis`. Take `hx` before
+        writing the state back
+      - Check: `pr = list(zip(fs[:4], ds))`;
+        `ref = [T.ekf_ref_update(cfg, fs[0], f.x, f.P, d) for f, d in pr]` ->
+        `(x, P, nis, v, r)` each; `v, r, nis = E.update_batch(fs[:4], ds)`; all match `ref`
+    - [x] C `d2_matrix(filters, dets) -> (n_f, n_d)`. Coupling touches only the range
+          row: `h`, `H` once per filter at c = 0, add coupling per detection
+      - `h0 = f0.h(x, 0.0)` (n_f, 3), `H0 = f0.jacobian_h(x, 0.0)` (n_f, 3, 4)
+      - `zp = np.broadcast_to(h0[:, None], (n_f, n_d, 3)).copy()`;
+        `zp[..., 0] += c[None, :] * h0[:, None, 2]`
+      - `H = np.broadcast_to(H0[:, None], (n_f, n_d, 3, 4)).copy()`;
+        `H[..., 0, :] += c[None, :, None] * H0[:, None, 2, :]`
+      - `y = z[None] - zp`, same two wraps; `S = H @ P[:, None] @ H.swapaxes(-1, -2) + R[None]`
+        (n_f, n_d, 3, 3); `d2 = np.einsum("fdi,fdi->fd", y, np.linalg.solve(S, y[..., None])[..., 0])`
+      - Check: `np.allclose(E.d2_matrix(fs, ds), T.ekf_ref_d2_matrix(cfg, fs[0], [(f.x, f.P) for f in fs], ds))`
+    - [x] D `pair_d2(filters) -> (n, n)`:
+      - `h0`, `H0` at c = 0; `S_i = H0 @ P @ H0.swapaxes(-1, -2) + np.array([f.R for f in filters])`
+        (n, 3, 3)
+      - `y = h0[:, None] - h0[None]` (n, n, 3), wraps; `S = S_i[:, None] + S_i[None]`; d2 as in C
+      - Check: `np.allclose(E.pair_d2(fs), T.ekf_ref_pair_d2(cfg, fs[0], [(f.x, f.P, f.R) for f in fs]))`;
+        symmetric, diagonal 0
+    - [x] E `stop_if_slow(vbin)`: `if math.hypot(self.x[2], self.x[3]) < vbin: self.x[2:] = 0.0`
+      - Check: `f.x[2:] = [0.1, 0.1]`, call with 1.0 -> `x[2:]` is 0; with `[5, 5]` unchanged
+    - [ ] F delegate: `predict(dt)` -> `type(self).predict_batch([self], dt)`, `update(det)`
+          -> `type(self).update_batch([self], [det])`. Fold `_innovation` back into
+          `innovation` (one filter, returns `y, S`); `update` no longer uses it
+    - Check (after F):
+      - `python run_tests.py tracking` passes (`test_ekf_matches_reference` now covers the
+        batch path against the oracle)
+      - NEES unchanged (same math, now via batch), to ~6 digits:
+        `python -c "import tests.test_tracking as T; n,t=T.ekf_nees(20.,100.,5.); print(n[t>=1].mean())"`
+        -> 3.37387675; `ekf_nees(13.,300.,10.)` with `t>=7.5` -> 3.83412994
+      - Speed, `time.perf_counter` in REPL: 100 filters (`init` with `det("both")`), 20
+        dets, 100 loops of `predict_batch` + `d2_matrix` + `update_batch(fs[:20], ds)`:
+        < ~3 ms (KF whole tracker 1.7 ms at 96 tracks). If slow, suspect the stacked
+        `solve` in C
+  - [ ] 4 - wire in
+    - [ ] `Tracker.__init__`: `self.filter_cls = CvExtendedKalmanFilter if a_cfg.TDM_EN
+          else CvKalmanFilter` (class, not instance); `self.gate = self.filter_cls.GATE`;
+          `_birth` builds `self.filter_cls(self.cfg)`. Nothing else in `Tracker` is
+          KF-specific: `_assign`, `_apply_all`, `_manage`, `_merge`, `_in_window` go
+          through the batch classmethods
+    - [ ] `Track.snapshot`: add `"x"`, `"y"`: `s = self.filter.state`,
+          `float(s[0]) if len(s) == 4 else None` (KF state has 2 entries). PPI already
+          uses them (`gui_tracks.py` `TrackStore.update`)
+    - Check:
+      - `python run_tests.py` all pass. `test_i_spurs_reference_sessions` now runs the
+        EKF on the TDM `20261102-19*` sessions: no track sits on a spur
+      - `python -m offline.playback ../../data/sessions/20261102-192124 --track`: fake
+        targets at 30, 0, -30, 15 deg; one confirmed track each (if in range) on its
+        radial line, steadier sideways than its dots. Again on `20261102-192406`
+        (triangle + TDM, "both" path)
+      - Numbers: `python -m offline.replay <dir> --track > /tmp/ekf.jsonl`, then
+        `python -c "import json,math; [print(s['num'], round(s['r']), round(math.degrees(math.atan2(s['x'], s['y'])), 1), s['nis']) for s in json.loads(list(open('/tmp/ekf.jsonl'))[-1])['tracks'] if s['status'] == 'confirmed']"`:
+        az within ~1 deg of theta0. NIS low on fake targets is normal (G7 6.5); often
+        > 11.34 = bug
+      - Real air `20261121-132257` (runner + corner reflector, MTI off): one track
+        follows him on PPI. psi0 not set, so path may be rotated: judge shape only
+    - [ ] Hand to Sonnet: tracker tests (l)-(o) per G7 9.2 in `test_tracking.py`
+      - 2D path: `at(t) -> (r, v_r)` so `Scene` / `match` stay unchanged;
+        `state(t) -> [x, y, vx, vy]` for NEES. `Scene._det` adds `theta` (deg, noise as
+        `ekf_sigma`) when `cfg.TDM_EN`
+      - (l), (n) through `Tracker`; (m) car 15 m/s, 90 deg turn at 100 m: print sideways
+        lag and NIS; (o) crossing 30 m off: car one ID with MTI on and off; walker
+        1.5 m/s MTI on: old track coasts on its velocity, not 0; print the gap
+      - dt 55-75 ms and recorded rates ~23 / ~14 CPIs/s (TDM / triangle + TDM)
+    - [ ] Read (m): lag and NIS spikes decide G7 10 (adaptive Q, CA or IMM) or nothing
+  - [ ] 5 - live: loopback /8, `TDM_EN` on, 3 fake targets with Azimuth set (GUI table),
+        e.g. -30, 0, 20 deg; also once in triangle + TDM
+    - Check: PPI tracks on their azimuth lines, one ID each, held; track list `az`
+      ~ theta0
+    - Check cost: Record on, CPIs/s from the session `index.csv`, tracker on vs off
+      (L3 did this: 45.8 vs 47.0 sawtooth)
+  - [ ] 6 - close-out (hand to Claude): G7 9.2 (n) window + numbers, G7 9 as built,
+        tracking rule file (also in docs item below), L5 down to one line here
 - [ ] L6 - real targets (G7 12)
   - L6a, K6 recordings: approaching car v < 0; tune `sa`, `sr`, `sv` by NIS per class;
     spurs never confirm; decide the `|v_mean| / 2` fail floor on a walker's range wander

@@ -707,6 +707,63 @@ def ekf_ref_pair_d2(a_cfg, a_f, a_states):
     return D
 
 
+def test_ekf_h_jacobian_batched_equal_scalar():
+    """h and jacobian_h on stacked states equal row-by-row scalar calls, two layouts."""
+    cfg = RadarConfig()
+    f = CvExtendedKalmanFilter(cfg)
+    rng = np.random.default_rng(SEED)
+    k = coupling(cfg)
+    x = np.column_stack([rng.uniform(-100, 100, (6, 2)), rng.uniform(-20, 20, (6, 2))])
+    c = np.array([k, -k, 0.0, k, -k, 0.0])
+    # (n,) pairs: one coupling per state
+    h_b, H_b = f.h(x, c), f.jacobian_h(x, c)
+    assert h_b.shape == (6, 3) and H_b.shape == (6, 3, 4)
+    for i in range(6):
+        assert np.allclose(h_b[i], f.h(x[i], c[i]), rtol=1e-12, atol=1e-12), i
+        assert np.allclose(H_b[i], f.jacobian_h(x[i], c[i]), rtol=1e-12, atol=1e-12), i
+    # (n_f, 1, 4) states against the 3 couplings: grid (n_f, 3), as d2_matrix needs
+    cs = np.array([k, -k, 0.0])
+    xg = x[:4, None, :]
+    h_g, H_g = f.h(xg, cs), f.jacobian_h(xg, cs)
+    assert h_g.shape == (4, 3, 3) and H_g.shape == (4, 3, 3, 4)
+    for i in range(4):
+        for j in range(3):
+            assert np.allclose(h_g[i, j], f.h(x[i], cs[j]), rtol=1e-12, atol=1e-12), (i, j)
+            assert np.allclose(
+                H_g[i, j], f.jacobian_h(x[i], cs[j]), rtol=1e-12, atol=1e-12
+            ), (i, j)
+
+
+def test_ekf_R_batch_equal_scalar():
+    """_R_batch equals the per-detection _R and the config reference, odd inputs too."""
+    cfg = RadarConfig()
+    f = CvExtendedKalmanFilter(cfg)
+    base = {"r": 100.0, "v": 5.0}
+    cases = [  # (kind, theta, snr_db)
+        ("up", 0.0, 20.0),
+        ("down", 30.0, 13.0),
+        ("both", -45.0, 13.0),
+        ("both", 80.0, 5.0),  # cos clamp
+        ("up", 10.0, 60.0),  # floor
+        ("both", 10.0, 60.0),  # floor after sqrt(2)
+        ("up", 20.0, None),  # missing snr
+        ("down", 20.0, float("nan")),
+        ("other", 20.0, float("inf")),
+    ]
+    dets = []
+    for kind, theta, snr in cases:
+        d = {**base, "kind": kind, "theta": theta}
+        if snr is not None:
+            d["snr_db"] = snr
+        dets.append(d)
+    R_b = f._R_batch(dets)
+    assert R_b.shape == (len(dets), 3, 3)
+    for i, d in enumerate(dets):
+        assert np.allclose(R_b[i], f._R(d), rtol=1e-12, atol=1e-15), (i, cases[i])
+        if np.isfinite(d.get("snr_db", np.nan)):  # reference has no fallback
+            assert np.allclose(R_b[i], ekf_ref_R(cfg, d), rtol=1e-12, atol=1e-15), i
+
+
 def test_ekf_matches_reference():
     """EKF predict / update / innovation equal the reference to 1e-10, mixed kinds."""
     cfg = RadarConfig()
@@ -1286,6 +1343,8 @@ if __name__ == "__main__":
         test_ekf_jacobian_finite_difference,
         test_ekf_init_round_trip,
         test_ekf_missing_snr_uses_nominal,
+        test_ekf_h_jacobian_batched_equal_scalar,
+        test_ekf_R_batch_equal_scalar,
         test_ekf_matches_reference,
         test_ekf_nees_straight_100m_20db,
         test_ekf_nees_long_range_300m_13db,
