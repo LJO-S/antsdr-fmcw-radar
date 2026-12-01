@@ -41,8 +41,8 @@ def _wrap(a_val, a_half):
 
 def _sym3_quad(s00, s01, s02, s11, s12, s22, y0, y1, y2):
     """
-    y' S^-1 y for symmetric 3x3 S given by its 6 entries, elementwise over arrays.
-    Cofactors over det: replaces a stacked np.linalg.solve (one LAPACK call per pair).
+    y' S^-1 y, symmetric 3x3 S from its 6 entries, elementwise over arrays.
+    Cofactors/det replace stacked np.linalg.solve (1 LAPACK call per pair).
     """
     c00 = s11 * s22 - s12 * s12
     c01 = s02 * s12 - s01 * s22
@@ -132,7 +132,7 @@ class CvKalmanFilter:
 
     def init(self, a_det):
         """
-        Start track from one detection: invert H, no k*v range bias
+        Start track from detection: invert H, no k*v range bias
         """
         Hi = np.linalg.inv(self._H(a_det["kind"]))  # removes coupling
         self.x = Hi @ self.z_of(a_det)
@@ -140,7 +140,7 @@ class CvKalmanFilter:
 
     def predict(self, dt):
         """
-        Predict state and covariance dt s ahead. dt may change per call
+        Predict state, cov dt s ahead. dt may change per call
         """
         type(self).predict_batch([self], dt)
 
@@ -170,7 +170,7 @@ class CvKalmanFilter:
         """
         f0 = a_filters[0]
         F = np.array([[1.0, a_dt], [0.0, 1.0]])
-        # DWNA: accel a held over dt moves state by G*a -> Q = sa^2 G G'
+        # DWNA: accel a over dt moves state by G*a -> Q = sa^2 G G'
         G = np.array([a_dt**2 / 2, a_dt])
         Q = f0.sa**2 * np.outer(G, G)
         x = np.array([f.x for f in a_filters])  # (n, 2)
@@ -183,7 +183,7 @@ class CvKalmanFilter:
     @classmethod
     def update_batch(cls, a_filters, a_dets):
         """
-        update(det) for one (filter, detection) pair per index
+        update(det) per (filter, detection) pair
 
         Returns (v, r, nis) arrays per pair:
         - v unrolled to track (predicted v + wrapped innovation)
@@ -236,8 +236,8 @@ class CvKalmanFilter:
     @classmethod
     def pair_d2(cls, a_filters):
         """
-        Squared Mahalanobis distance between predicted measurements of every filter
-        pair, (n, n): y = x_a - x_b (v wrapped), S = S_a + S_b, S = P + R
+        Squared Mahalanobis distance between predicted measurements of filter
+        pairs, (n, n): y = x_a - x_b (v wrapped), S = S_a + S_b, S = P + R
         """
         f0 = a_filters[0]
         x = np.array([f.x for f in a_filters])  # (n, 2)
@@ -254,8 +254,8 @@ class CvKalmanFilter:
     @classmethod
     def d2_matrix(cls, a_filters, a_dets):
         """
-        Squared Mahalanobis distance of every detection to every filter, (n_f, n_d).
-        Same as d2(*f.innovation(det)), vectorized: H = [[1, c], [0, 1]], c = +k / -k / 0
+        Squared Mahalanobis distance detection to filter, (n_f, n_d).
+        Same as d2(*f.innovation(det)) vectorized: H = [[1, c], [0, 1]], c = +k / -k / 0
         per detection kind -> S = H P H' + R closed-form 2x2.
         Filters share one config (k, vmax, R from first).
         """
@@ -382,7 +382,7 @@ class CvExtendedKalmanFilter:
 
     def predict(self, dt):
         """
-        Predict state and covariance dt s ahead. dt may change per call
+        Predict state, cov dt s ahead. dt may change per call
         """
         type(self).predict_batch(a_filters=[self], a_dt=dt)
 
@@ -395,9 +395,7 @@ class CvExtendedKalmanFilter:
         F = np.array([[1, 0, a_dt, 0], [0, 1, 0, a_dt], [0, 0, 1, 0], [0, 0, 0, 1]])
         Q = f0.process_noise(dt=a_dt)
 
-        # Stack x
         x = np.array([f.x for f in a_filters])  # (n, 4)
-        # Stack P
         P = np.array([f.P for f in a_filters])  # (n, 4, 4)
 
         x = x @ F.T
@@ -425,7 +423,7 @@ class CvExtendedKalmanFilter:
         Includes coupling coefficient
         From TI's guide: "Tracking radar targets with multiple reflection points"
 
-        The '...' is due to being able to process batches of data
+        '...' = batch dims
         """
         x_, y, vx, vy = (x[..., i] for i in range(4))
         r = safe_range(x_, y)
@@ -481,16 +479,14 @@ class CvExtendedKalmanFilter:
 
     def update(self, a_det):
         """
-        Update (batched) state(s) with detection(s)
-
-        note: for details on update, see EKF 'update_batch'
+        Update state with detection. Details in update_batch
         """
         type(self).update_batch(a_filters=[self], a_dets=[a_det])
 
     @classmethod
     def update_batch(cls, a_filters, a_dets):
         """
-        Update several filter states with multiple detections.
+        Update filter states with detections.
         Returns (v, r, nis)
         """
         f0 = a_filters[0]
@@ -500,13 +496,10 @@ class CvExtendedKalmanFilter:
         # Detections: z (n,3), coupling (n,), R (n,3,3)
         z, _c, R = f0._parse(a_dets)
 
-        # Measurement function
         hx = f0.h(x, _c)
-        # Innovation
+        # Innovation, theta & v wrapped
         y = z - hx
-        # wrap theta
         y[:, 1] = (y[:, 1] + np.pi) % (2 * np.pi) - np.pi
-        # wrap vel
         y[:, 2] = (y[:, 2] + f0.vmax) % (2 * f0.vmax) - f0.vmax
 
         # Covariance S = HPH' + R
@@ -574,7 +567,7 @@ class CvExtendedKalmanFilter:
                     d["theta"],
                     d["v"],
                     cpl.get(d["kind"], 0.0),
-                    d.get("snr_db", np.nan),  # None --> nan by dtype
+                    d.get("snr_db", np.nan),  # None -> nan by dtype
                     d["kind"] == "both",
                 )
                 for d in a_dets
@@ -636,16 +629,15 @@ class CvExtendedKalmanFilter:
     @classmethod
     def d2_matrix(cls, a_filters, a_dets):
         """
-        Squared Mahalanobis distance of every detection to every filter.
+        Squared Mahalanobis distance detection to filter.
         Coupling adds c * row_2 (v_r) to row_0 (range) of h and H: H = E H0 with
-        E = I + c e0 e2'. So S = E A E' + R, A = H0 P H0' per filter & the
-        6 entries of the symmetric 3x3 S are elementwise over (n_f, n_d).
+        E = I + c e0 e2'. So S = E A E' + R, A = H0 P H0' per filter. 6 entries
+        of symmetric 3x3 S elementwise over (n_f, n_d).
 
         The simplification from classical matmul/solve was derived together
         with Claude Opus, so I do not claim any ownership of it.
 
-        Note: any magic matrix algebra in this func is due to avoiding solve/matmul because
-        they bottle-necked processing time, and our matrix content is already known.
+        Closed-form algebra avoids solve/matmul bc they bottlenecked and matrix content is known.
         """
         f0 = a_filters[0]
         x = np.array([f.x for f in a_filters])  # (n_f,4)
@@ -700,7 +692,6 @@ class CvExtendedKalmanFilter:
             [f.R for f in a_filters]
         )  # (n, 3, 3)
 
-        # Pair difference
         y = h0[:, None] - h0[None]  # (n, n, 3)
         y1 = _wrap(y[..., 1], np.pi)
         y2 = _wrap(y[..., 2], f0.vmax)
@@ -802,7 +793,7 @@ def _hist_drop(a_trk):
 
 def kinematic(a_sums, a_cfg, a_age_s) -> bool | None:
     """
-    Does range move with measured velocity? i.e. object follows Newtonian physics
+    Does range move with measured velocity (Newtonian)?
 
     Fits slope=r/t of history (last TRACK_KINEMATIC_WINDOW_S as running sums
     [n, t, t^2, r, t*r, v]), compares with mean measured v
@@ -829,7 +820,7 @@ def kinematic(a_sums, a_cfg, a_age_s) -> bool | None:
     # manoeuvres dont fail real track, spur misses by all of |v| (guide 6.5)
     if miss > max(2 * k * sigma, 0.5 * abs(v_mean)):
         return False
-    # Pass only once slope precise enough to tell from zero with margin,
+    # Pass only once slope precise enough vs zero with margin
     # else spur (slope 0) passes by noise ~half the time at boundary
     if sigma < abs(v_mean) / (KIN_MARGIN * k) and miss < k * sigma:
         return True
@@ -1036,7 +1027,7 @@ class Tracker:
         """
         cfg = self.cfg
         keep = []
-        # Radial v of every track in one pass, for MTI notch test below
+        # Radial v of all tracks, for MTI notch test
         vs = []
         if self.tracks:
             _, vs = type(self.tracks[0].filter).rv_batch(

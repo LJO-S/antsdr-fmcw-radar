@@ -3,8 +3,8 @@ tests/test_tracking.py
 
 L2 tracker tests (Phase 7 guide 6.9). Filter-level tests on CvKalmanFilter;
 tracker-level (a)-(k), (p)-(s) on Tracker (guide 6.6), fail with
-"Tracker not implemented" until it exists. Detections synthesized from
-ground truth with seeded Generator, never process_cpi.
+"Tracker not implemented" until it exists. Detections from ground truth
+with seeded Generator, never process_cpi.
 """
 
 import dataclasses
@@ -134,12 +134,17 @@ def attr(a_track, a_key):
 
 
 def snap(a_track):
-    r, v = attr(a_track, "filter").rv()
+    f = attr(a_track, "filter")
+    r, v = f.rv()
     return {
         "id": attr(a_track, "id"),
         "status": attr(a_track, "status"),
         "r": float(r),
         "v": float(v),
+        "misses": attr(a_track, "misses"),
+        "nis": attr(a_track, "nis"),
+        "state": np.array(f.state, dtype=float),  # copies: tracker keeps mutating
+        "cov": np.array(f.cov, dtype=float),
     }
 
 
@@ -182,6 +187,11 @@ class Target:
     def truth(self, a_t):
         return self.path.at(a_t)
 
+    def theta(self, a_t):
+        """Azimuth [deg] of a 2D path; None for a 1D (r, v) path."""
+        fn = getattr(self.path, "theta", None)
+        return None if fn is None else fn(a_t)
+
 
 def const_v(a_r0, a_v, **kw):
     return Target(Path1D(a_r0, [(0.0, a_v), (1e4, a_v)]), **kw)
@@ -201,7 +211,7 @@ class Scene:
         self.rbin, self.vbin = range_bin(a_cfg), vel_bin(a_cfg)
         self.merged_now = False
 
-    def _det(self, a_r, a_v, a_kind, a_snr):
+    def _det(self, a_r, a_v, a_kind, a_snr, a_theta=None):
         sr, sv = self.cfg.TRACK_STD_R, self.cfg.TRACK_STD_V
         kind = a_kind
         if kind == "mixed":
@@ -209,7 +219,13 @@ class Scene:
         bias = {"up": self.k * a_v, "down": -self.k * a_v, "both": 0.0}[kind]
         r = a_r + bias + self.rng.normal(0, sr)
         v = wrap_v(a_v + self.rng.normal(0, sv), self.vmax)
-        return {"r": float(r), "v": float(v), "kind": str(kind), "snr_db": a_snr}
+        det = {"r": float(r), "v": float(v), "kind": str(kind), "snr_db": a_snr}
+        if self.cfg.TDM_EN:  # theta [deg], noise as ekf_sigma
+            if a_theta is None:
+                raise AssertionError("TDM scene needs a 2D path (theta)")
+            s_th = ekf_sigma(self.cfg, a_snr, a_theta, kind)[1]
+            det["theta"] = float(a_theta + np.degrees(self.rng.normal(0, s_th)))
+        return det
 
     def step(self, a_t, a_mti):
         alive = [(i, tg, *tg.truth(a_t)) for i, tg in enumerate(self.targets)]
@@ -234,21 +250,23 @@ class Scene:
             # MTI drops a walker at 0.5-1.5 m/s by SNR (measured), inside the 2.02 m/s bin
             if a_mti and abs(v) < 0.5 * self.vbin:
                 continue
-            dets.append(self._det(r, v, tg.kind, tg.snr_db))
+            th = tg.theta(a_t)
+            dets.append(self._det(r, v, tg.kind, tg.snr_db, th))
             if self.extra and i == self.extra[1] and self.rng.random() < self.extra[0]:
                 off = self.rng.uniform(1, 2) * self.vbin * self.rng.choice([-1, 1])
-                d = self._det(r, v + off, tg.kind, tg.snr_db - 6)
+                d = self._det(r, v + off, tg.kind, tg.snr_db - 6, th)
                 d["v"] = float(wrap_v(v + off + self.rng.normal(0, 0.3), self.vmax))
                 dets.append(d)
         for _ in range(self.rng.poisson(self.fa)):
-            dets.append(
-                {
-                    "r": float(self.rng.uniform(0, self.cfg.MAX_RANGE)),
-                    "v": float(self.rng.uniform(-self.vmax, self.vmax)),
-                    "kind": "up",
-                    "snr_db": float(self.rng.uniform(12, 18)),
-                }
-            )
+            fa = {
+                "r": float(self.rng.uniform(0, self.cfg.MAX_RANGE)),
+                "v": float(self.rng.uniform(-self.vmax, self.vmax)),
+                "kind": "up",
+                "snr_db": float(self.rng.uniform(12, 18)),
+            }
+            if self.cfg.TDM_EN:
+                fa["theta"] = float(self.rng.uniform(-50, 50))
+            dets.append(fa)
         return dets
 
 
@@ -261,8 +279,17 @@ class Step:
         return [s for s in self.tracks if s["status"] == CONFIRMED]
 
 
-def run(a_cfg, a_scene, a_duration, a_rng, a_dt=None, a_mti=False, a_tracker=None):
-    """Drive a Tracker over the scene; a_dt None = jittered dt, else fixed."""
+def run(
+    a_cfg,
+    a_scene,
+    a_duration,
+    a_rng,
+    a_dt=None,
+    a_mti=False,
+    a_tracker=None,
+    a_jitter=DT_JITTER,
+):
+    """Drive a Tracker over the scene; a_dt None = dt uniform in a_jitter, else fixed."""
     trk = a_tracker or make_tracker(a_cfg)
     log, t = [], T0
     while t < T0 + a_duration:
@@ -272,7 +299,7 @@ def run(a_cfg, a_scene, a_duration, a_rng, a_dt=None, a_mti=False, a_tracker=Non
             (tg.truth(t - T0) if tg.alive(t - T0) else None) for tg in a_scene.targets
         ]
         log.append(Step(t - T0, tracks, truth, a_scene.merged_now, dets))
-        t += a_dt if a_dt is not None else a_rng.uniform(*DT_JITTER)
+        t += a_dt if a_dt is not None else a_rng.uniform(*a_jitter)
     return log
 
 
@@ -292,6 +319,19 @@ def match(a_step, a_i):
         dr, dv = abs(s["r"] - tr[0]), abs(s["v"] - tr[1])
         if dr < R_TOL and dv < V_TOL and dr + 5 * dv < best_c:
             best, best_c = s["id"], dr + 5 * dv
+    return best
+
+
+def match_snap(a_step, a_i):
+    """Snapshot of the confirmed track nearest to target a_i (as match), or None."""
+    tr = a_step.truth[a_i]
+    if tr is None:
+        return None
+    best, best_c = None, np.inf
+    for s in a_step.confirmed():
+        dr, dv = abs(s["r"] - tr[0]), abs(s["v"] - tr[1])
+        if dr < R_TOL and dv < V_TOL and dr + 5 * dv < best_c:
+            best, best_c = s, dr + 5 * dv
     return best
 
 
@@ -372,6 +412,82 @@ class WanderPath:
     def at(self, a_t):
         r, v = self.base.at(a_t)
         return r + float(np.interp(a_t, self.t, self.w)), v
+
+
+# ===================================================================================
+# 2D paths for the EKF tracker tests (l)-(o)
+# at(t) -> (r, v_r) as the 1D paths, so Scene / match / kept_id work unchanged;
+# state(t) -> [x, y, vx, vy] for NEES; theta(t) -> deg, for Scene._det with TDM_EN.
+# x is across the boresight, y along it (theta = atan2(x, y)).
+# ===================================================================================
+class Path2D:
+    def state(self, a_t):
+        raise NotImplementedError
+
+    def at(self, a_t):
+        x, y, vx, vy = self.state(a_t)
+        r = float(np.hypot(x, y))
+        return r, float((x * vx + y * vy) / r)
+
+    def theta(self, a_t):
+        x, y = self.state(a_t)[:2]
+        return float(np.degrees(np.arctan2(x, y)))
+
+
+class Line2D(Path2D):
+    def __init__(self, a_x0, a_y0, a_vx, a_vy):
+        self.s0 = np.array([a_x0, a_y0, a_vx, a_vy], dtype=float)
+
+    def state(self, a_t):
+        s = self.s0.copy()
+        s[:2] += s[2:] * a_t
+        return s
+
+
+class Turn2D(Path2D):
+    """Car on -y (towards the radar) at a_speed, a_side-mirrored circular arc of radius
+    a_radius from a_t_turn to a 90 deg turn (heading +x), then straight on."""
+
+    def __init__(self, a_x0, a_y0, a_speed, a_t_turn, a_radius, a_side=1.0):
+        self.x0, self.y0, self.v = a_x0, a_y0, a_speed
+        self.t0, self.R, self.side = a_t_turn, a_radius, a_side
+        self.t1 = a_t_turn + 0.5 * np.pi * a_radius / a_speed
+
+    def state(self, a_t):
+        v, R, y_s = self.v, self.R, self.y0 - self.v * self.t0  # arc start y
+        if a_t < self.t0:
+            x, y, vx, vy = self.x0, self.y0 - v * a_t, 0.0, -v
+        elif a_t < self.t1:
+            phi = v * (a_t - self.t0) / R
+            x = self.x0 + R * (1 - np.cos(phi))
+            y = y_s - R * np.sin(phi)
+            vx, vy = v * np.sin(phi), -v * np.cos(phi)
+        else:
+            x, y = self.x0 + R + v * (a_t - self.t1), y_s - R
+            vx, vy = v, 0.0
+        return np.array([self.side * x, y, self.side * vx, vy])
+
+
+class RandomAccel2D(Path2D):
+    """Constant velocity plus white random accel (DWNA): std a_sa per axis per update
+    interval a_dt, so grid step draws a_sa * sqrt(a_dt / GRID), same process as
+    ekf_nees. Fine grid, interpolated: one fixed realisation per seed."""
+
+    GRID = 0.005  # s
+
+    def __init__(self, a_s0, a_sa, a_dt, a_rng, a_t_end):
+        n = int(a_t_end / self.GRID) + 2
+        s = np.zeros((n, 4))
+        s[0] = a_s0
+        std = a_sa * np.sqrt(a_dt / self.GRID)
+        for k in range(1, n):
+            a = a_rng.normal(0, std, 2)
+            s[k, :2] = s[k - 1, :2] + (s[k - 1, 2:] + a * self.GRID / 2) * self.GRID
+            s[k, 2:] = s[k - 1, 2:] + a * self.GRID
+        self.t, self.s = np.arange(n) * self.GRID, s
+
+    def state(self, a_t):
+        return np.array([np.interp(a_t, self.t, self.s[:, j]) for j in range(4)])
 
 
 def kept_id(a_log, a_i):
@@ -634,9 +750,9 @@ def test_ekf_missing_snr_uses_nominal():
         assert np.isfinite(f.nis), snr
 
 
-# EKF reference (oracle): per-filter code on plain arrays, independent of the filter's
-# own predict/update so it stays valid once those delegate to the batched versions.
-# R and c come from the config helpers above, h / jacobian_h from the filter.
+# EKF reference (oracle): per-filter code on plain arrays, independent of filter's
+# own predict/update, stays valid once those delegate to batched versions.
+# R and c from config helpers above, h / jacobian_h from filter.
 def ekf_ref_R(a_cfg, a_det):
     sigma = ekf_sigma(a_cfg, a_det["snr_db"], a_det["theta"], a_det["kind"])
     return np.diag(sigma**2)
@@ -801,6 +917,46 @@ def test_ekf_matches_reference():
         assert np.allclose(f.x, x, rtol=1e-10, atol=1e-10), ("update x", i)
         assert np.allclose(f.P, P, rtol=1e-10, atol=1e-10), ("update P", i)
         assert abs(f.nis - nis) < 1e-10 * max(1.0, nis), ("nis", i)
+
+
+def test_ekf_batch_matches_reference():
+    """d2_matrix, pair_d2 and update_batch with n > 1 equal the per-pair reference."""
+    cfg = RadarConfig()
+    rng = np.random.default_rng(SEED)
+    kinds = ("up", "down", "both")
+
+    def det():
+        return {"r": rng.uniform(20, 300), "theta": rng.uniform(-60, 60),
+                "v": rng.uniform(-30, 30), "kind": kinds[rng.integers(3)],
+                "snr_db": rng.uniform(8, 40)}
+
+    # Mix of fresh (large sideways P) and updated filters
+    fs = [CvExtendedKalmanFilter(cfg) for _ in range(12)]
+    for f in fs:
+        f.init(det())
+    CvExtendedKalmanFilter.predict_batch(fs, 0.07)
+    for f in fs[:6]:
+        f.update(det())
+    CvExtendedKalmanFilter.predict_batch(fs, 0.06)
+    f0, ds = fs[0], [det() for _ in range(7)]
+
+    D = CvExtendedKalmanFilter.d2_matrix(fs, ds)
+    D_ref = ekf_ref_d2_matrix(cfg, f0, [(f.x, f.P) for f in fs], ds)
+    assert np.allclose(D, D_ref, rtol=1e-10, atol=1e-10), np.abs(D - D_ref).max()
+
+    Dp = CvExtendedKalmanFilter.pair_d2(fs)
+    Dp_ref = ekf_ref_pair_d2(cfg, f0, [(f.x, f.P, f.R) for f in fs])
+    assert np.allclose(Dp, Dp_ref, rtol=1e-10, atol=1e-10), np.abs(Dp - Dp_ref).max()
+    assert np.all(np.diag(Dp) == 0.0)
+
+    pairs = list(zip(fs[:7], ds))
+    ref = [ekf_ref_update(cfg, f0, f.x.copy(), f.P.copy(), d) for f, d in pairs]
+    v, r, nis = CvExtendedKalmanFilter.update_batch([f for f, _ in pairs], ds)
+    for i, ((f, _), (x_r, P_r, nis_r, v_r, r_r)) in enumerate(zip(pairs, ref)):
+        assert np.allclose(f.x, x_r, rtol=1e-10, atol=1e-10), ("x", i)
+        assert np.allclose(f.P, P_r, rtol=1e-10, atol=1e-10), ("P", i)
+        assert abs(nis[i] - nis_r) < 1e-10 * max(1.0, nis_r), ("nis", i)
+        assert abs(v[i] - v_r) < 1e-10 and abs(r[i] - r_r) < 1e-10, ("v, r", i)
 
 
 # ===================================================================================
@@ -1197,7 +1353,7 @@ def test_s_spur_handover():
 def test_confirm_needs_a_hit():
     """Tentative track with M of N reaching age W while coasting stays tentative
     that CPI (kinematic() passes at age W; confirm needs hit and M of N).
-    Confirms on next hit. Noise-free slow target: check undecided until W."""
+    Confirms on next hit. Noise-free slow target: check undecided till W."""
     cfg = RadarConfig()
     trk = make_tracker(cfg)
     r0, v, dt = 100.0, 0.3, 0.05
@@ -1334,6 +1490,206 @@ def test_track_birth_t_snapshot():
 
 
 # ===================================================================================
+# ===================================================================================
+# EKF tracker tests (l)-(o), guide 9.2: Tracker with TDM_EN (EKF), 2D truth paths
+# ===================================================================================
+TRK_RUNS = 60  # (l), (n): runs; the one-sided NEES edge is the 95 % bound for this many
+TRK_SEEDS = 12  # (o) car: seeds per cell
+WALK_SEEDS = 8  # (o) walker: seeds per cell (runs ~47 s)
+TURN_SEEDS = 12  # (m): seeds per rate
+TURN_R = 30.0  # m, 90 deg turn radius: 7.5 m/s^2 lateral at 15 m/s
+CROSS_D = 30.0  # m, (o): crossing line offset
+GATE_NIS = tracking.GATE_3DOF
+
+
+def tdm_cfg(a_triangle=False):
+    return dataclasses.replace(RadarConfig(), TDM_EN=True, TRIANGLE_EN=a_triangle)
+
+
+def rate_cells():
+    """(label, cfg, fixed dt or None for 55-75 ms): TDM rate, recorded TDM, recorded tri+TDM."""
+    return [
+        ("55-75 ms, TDM", tdm_cfg(), None),
+        ("23/s, TDM", tdm_cfg(), 1 / 23),
+        ("14/s, tri+TDM", tdm_cfg(True), 1 / 14),
+    ]
+
+
+def kind_of(a_cfg):
+    return "mixed" if a_cfg.TRIANGLE_EN else "up"
+
+
+def tracker_nees(a_snr_db, a_r0, a_t_end, a_t_from, a_runs=TRK_RUNS, a_seed=SEED):
+    """
+    NEES of confirmed track matched to one target, pooled over runs, steps with
+    t >= a_t_from. Target: random heading at EKF_SPEED, DWNA truth (sa EKF_SA_TRUE), Pd 1,
+    no false alarms: filter consistency seen through tracker.
+    """
+    cfg = tdm_cfg()
+    th0 = np.radians(EKF_THETA0_DEG)
+    out = []
+    for i in range(a_runs):
+        rng = np.random.default_rng(a_seed + i)
+        phi = th0 + np.radians(rng.uniform(0, 360))
+        s0 = [
+            a_r0 * np.sin(th0),
+            a_r0 * np.cos(th0),
+            EKF_SPEED * np.sin(phi),
+            EKF_SPEED * np.cos(phi),
+        ]
+        path = RandomAccel2D(s0, EKF_SA_TRUE, np.mean(EKF_DT), rng, a_t_end)
+        scene = Scene(cfg, rng, [Target(path, a_snr_db=a_snr_db, a_pd=1.0)], a_fa=0)
+        log = run(cfg, scene, a_t_end, rng, a_jitter=EKF_DT)
+        for st in log:
+            s = match_snap(st, 0) if st.t >= a_t_from else None
+            if s is not None:
+                e = path.state(st.t) - s["state"]
+                out.append(e @ np.linalg.solve(s["cov"], e))
+    assert len(out) > 10 * a_runs, f"only {len(out)} matched samples in {a_runs} runs"
+    return np.array(out)
+
+
+def test_l_tracker_nees_100m_20db():
+    """(l) 100 m, 20 dB: mean NEES through the Tracker <= 95 % upper edge, one-sided
+    (truth sa 5 < filter sa 10, so below 4 is the price of sa 10)."""
+    nees = tracker_nees(20.0, 100.0, 5.0, 1.0)
+    hi = stats.chi2.ppf(0.975, 4 * TRK_RUNS) / TRK_RUNS
+    assert nees.mean() < hi, f"mean NEES {nees.mean():.2f} above {hi:.2f}"
+
+
+def test_n_tracker_nees_300m_13db():
+    """(n) 300 m, 13 dB, random heading: mean NEES through the Tracker after 7.5 s
+    (wrong-sign starts recover by then at the TDM rate), one-sided."""
+    nees = tracker_nees(13.0, 300.0, 10.0, 7.5)
+    hi = stats.chi2.ppf(0.975, 4 * TRK_RUNS) / TRK_RUNS
+    assert nees.mean() < hi, f"mean NEES {nees.mean():.2f} above {hi:.2f}"
+
+
+def turn_run(a_cfg, a_dt, a_seed):
+    """One (m) run: car 15 m/s towards the radar, 90 deg turn (radius TURN_R) at ~100-130 m."""
+    rng = np.random.default_rng(a_seed)
+    side = float(rng.choice([-1.0, 1.0]))
+    path = Turn2D(0.0, 175.0, 15.0, 3.0, TURN_R, side)
+    scene = Scene(a_cfg, rng, [Target(path, a_kind=kind_of(a_cfg))])
+    log = run(a_cfg, scene, path.t1 + 4.0, rng, a_dt=a_dt, a_jitter=EKF_DT)
+    return path, log
+
+
+def test_m_turn_report():
+    """(m) car 15 m/s, 90 deg turn at 100 m. Report only (decides G7 10): sideways error
+    and NIS through turn, per rate, medians over seeds. Asserts only tracks exist."""
+    for label, cfg, dt in rate_cells():
+        rows, lost = [], 0
+        for seed in range(SEED, SEED + TURN_SEEDS):
+            path, log = turn_run(cfg, dt, seed)
+            xerr, verr, vt, nis = [], [], [], []
+            for st in log:
+                s = match_snap(st, 0)
+                if s is None or not path.t0 <= st.t <= path.t1 + 3.0:
+                    continue
+                tr = path.state(st.t)
+                th = np.arctan2(tr[0], tr[1])
+                across = np.array([np.cos(th), -np.sin(th)])
+                xerr.append(abs((s["state"][:2] - tr[:2]) @ across))
+                verr.append(abs((s["state"][2:] - tr[2:]) @ across))
+                vt.append(st.t)
+                if s["nis"] is not None and st.t <= path.t1:
+                    nis.append(s["nis"])
+            if not xerr:
+                lost += 1
+                continue
+            above = [t for t, e in zip(vt, verr) if e >= 2.0]  # lag: span of v err >= 2 m/s
+            rows.append(
+                (
+                    max(xerr),
+                    max(verr),
+                    above[-1] - above[0] if above else 0.0,
+                    np.mean(nis) if nis else np.nan,
+                    np.mean(np.array(nis) > GATE_NIS) if nis else np.nan,
+                )
+            )
+        assert len(rows) >= 0.8 * TURN_SEEDS, f"{label}: tracked in {len(rows)}/{TURN_SEEDS}"
+        m = np.nanmedian(np.array(rows), axis=0)
+        print(
+            f"      (m) {label}: peak cross-range err {m[0]:.1f} m, peak sideways v err "
+            f"{m[1]:.1f} m/s, sideways v err >= 2 m/s first to last span {m[2]:.1f} s, NIS mean {m[3]:.2f}, "
+            f"share > {GATE_NIS} {m[4]:.2f}, lost {lost}/{TURN_SEEDS}"
+        )
+
+
+def cross_run(a_cfg, a_dt, a_seed, a_speed, a_x0, a_mti):
+    """Target crossing the beam at CROSS_D, mirrored by seed. Returns (path, log)."""
+    rng = np.random.default_rng(a_seed)
+    side = float(rng.choice([-1.0, 1.0]))
+    path = Line2D(-side * a_x0, CROSS_D, side * a_speed, 0.0)
+    scene = Scene(a_cfg, rng, [Target(path, a_kind=kind_of(a_cfg))])
+    log = run(a_cfg, scene, 2 * a_x0 / a_speed, rng, a_dt=a_dt, a_mti=a_mti, a_jitter=EKF_DT)
+    return path, log
+
+
+def test_o_crossing_car():
+    """(o) car 15 m/s crossing the beam 30 m off (in the MTI notch ~0.1 s): one ID in
+    >= 90 % of seeds, MTI off and on, at the TDM rate and the two recorded rates."""
+    for label, cfg, dt in rate_cells():
+        for mti in (False, True):
+            assert_share(
+                f"car crossing, {label}, MTI {'on' if mti else 'off'}",
+                lambda seed: kept_id(cross_run(cfg, dt, seed, 15.0, 100.0, mti)[1], 0),
+                a_n=TRK_SEEDS,
+            )
+
+
+def test_o_crossing_walker():
+    """(o) walker 1.5 m/s crossing 30 m off, MTI on: |v_r| < 0.5 vbin for ~14 s around
+    closest approach, no detections, track coasts. Report only (decision on L6b data):
+    share of coasting steps with velocity zeroed (stop_if_slow), split by walker's true
+    |v_r| into notch (no detections) and band 0.5-1 vbin (still detected, coasting only
+    on single Pd misses), and ID gap. Asserts run not vacuous: detections stopped and
+    old track coasted through notch."""
+    speed = 1.5
+    for label, cfg, dt in rate_cells():
+        vb = vel_bin(cfg)
+        cnt = np.zeros(3)  # coasting steps: notch, band 0.5-1 bin, other
+        zero = np.zeros(3)  # of those, velocity zeroed
+        rows, vacuous = [], 0
+        for seed in range(SEED, SEED + WALK_SEEDS):
+            path, log = cross_run(cfg, dt, seed, speed, 35.0, True)
+            ids = ids_of(log, 0)
+            first = next((i for i in ids if i is not None), None)
+            notch = 0
+            for st in log:
+                tr = st.truth[0]
+                for s in st.confirmed():
+                    if s["id"] != first or s["misses"] == 0 or tr is None:
+                        continue
+                    vr = abs(tr[1])
+                    z = 0 if vr < 0.5 * vb else (1 if vr < vb else 2)
+                    cnt[z] += 1
+                    zero[z] += np.hypot(*s["state"][2:]) == 0.0
+                    notch += z == 0
+            matched = [st.t for st, i in zip(log, ids) if i is not None]
+            rows.append(
+                (
+                    max(np.diff(matched)) if len(matched) > 1 else 0.0,
+                    ids[-1] is not None and ids[-1] == first,
+                )
+            )
+            vacuous += first is None or notch == 0  # no track, or it never coasted in the notch
+        arr = np.array(rows, dtype=float)
+
+        def share(a_z):
+            return f"{zero[a_z] / cnt[a_z]:.0%} of {cnt[a_z]:.0f}" if cnt[a_z] else "n/a"
+
+        print(
+            f"      (o) walker {label} (bin {vb:.2f} m/s): coasting steps zeroed "
+            f"{zero.sum() / max(cnt.sum(), 1):.0%} of {cnt.sum():.0f}; in notch "
+            f"{share(0)}; detected band 0.5-1 bin {share(1)}; above 1 bin {share(2)}; "
+            f"longest unmatched gap median {np.median(arr[:, 0]):.1f} s, "
+            f"same ID after {np.mean(arr[:, 1]):.0%}"
+        )
+        assert vacuous == 0, f"walker {label}: no notch coast in {vacuous}/{WALK_SEEDS} seeds"
+
+
 if __name__ == "__main__":
     tests = [
         test_filter_dwna_nis_consistent,
@@ -1346,6 +1702,7 @@ if __name__ == "__main__":
         test_ekf_h_jacobian_batched_equal_scalar,
         test_ekf_R_batch_equal_scalar,
         test_ekf_matches_reference,
+        test_ekf_batch_matches_reference,
         test_ekf_nees_straight_100m_20db,
         test_ekf_nees_long_range_300m_13db,
         test_track_api,
@@ -1369,6 +1726,11 @@ if __name__ == "__main__":
         test_track_num_confirmation_order,
         test_track_theta_snapshot,
         test_track_birth_t_snapshot,
+        test_l_tracker_nees_100m_20db,
+        test_n_tracker_nees_300m_13db,
+        test_m_turn_report,
+        test_o_crossing_car,
+        test_o_crossing_walker,
     ]
     failures = skipped = 0
     for t in tests:
