@@ -351,13 +351,10 @@ class CvExtendedKalmanFilter:
         self.R = R
 
     def predict(self, dt):
-        # State transition matrix for constant velocity
-        F = np.array([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]])
-        self.x = F @ self.x
-
-        # Process noise covariance
-        Q = self.process_noise(dt)
-        self.P = F @ self.P @ F.T + Q
+        """
+        Predict state and covariance dt s ahead. dt may change per call
+        """
+        type(self).predict_batch(a_filters=[self], a_dt=dt)
 
     @classmethod
     def predict_batch(cls, a_filters, a_dt):
@@ -438,12 +435,6 @@ class CvExtendedKalmanFilter:
         """
         Innovation y and covariance S for a detection
         """
-        return self._innovation(a_det)[:2]
-
-    def _innovation(self, a_det):
-        """
-        Innovation y, covariance S, plus H and R built for them (update reuses)
-        """
         z = self.z_of(a_det)
         R = self._R(a_det)
         coupling = self._c(a_det["kind"])
@@ -456,23 +447,15 @@ class CvExtendedKalmanFilter:
         # Residual covariance
         H = self.jacobian_h(self.x, coupling)
         S = H @ self.P @ H.T + R
-        return y, S, H, R
+        return y, S
 
     def update(self, a_det):
         """
-        Update state with one detection. NIS in self.nis
+        Update (batched) state(s) with detection(s)
+
+        note: for details on update, see EKF 'update_batch'
         """
-        y, S, H, R = self._innovation(a_det)
-        # Kalman gain K = P H' S^-1, solved instead of inverted (S, P symmetric: K' = S^-1 H P)
-        K = np.linalg.solve(S, H @ self.P).T
-        # A-posteriori state estimate
-        self.x += K @ y
-        # A-posteriori covariance
-        # Joseph form keeps symmetry and positive under rounding
-        I_KH = np.eye(4) - K @ H
-        self.P = I_KH @ self.P @ I_KH.T + K @ R @ K.T
-        self.R = R
-        self.nis = d2(y, S)
+        type(self).update_batch(a_filters=[self], a_dets=[a_det])
 
     @classmethod
     def update_batch(cls, a_filters, a_dets):
