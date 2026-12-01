@@ -32,6 +32,34 @@ def safe_range(a_x, a_y):
     return np.maximum(np.hypot(a_x, a_y), RANGE_MIN)
 
 
+def _wrap(a_val, a_half):
+    """
+    Wrap into [-a_half, a_half): circular axes (theta: pi, v_r: vmax)
+    """
+    return (a_val + a_half) % (2 * a_half) - a_half
+
+
+def _sym3_quad(s00, s01, s02, s11, s12, s22, y0, y1, y2):
+    """
+    y' S^-1 y for symmetric 3x3 S given by its 6 entries, elementwise over arrays.
+    Cofactors over det: replaces a stacked np.linalg.solve (one LAPACK call per pair).
+    """
+    c00 = s11 * s22 - s12 * s12
+    c01 = s02 * s12 - s01 * s22
+    c02 = s01 * s12 - s02 * s11
+    c11 = s00 * s22 - s02 * s02
+    c12 = s01 * s02 - s00 * s12
+    c22 = s00 * s11 - s01 * s01
+    det = s00 * c00 + s01 * c01 + s02 * c02
+    q = (
+        c00 * y0 * y0
+        + c11 * y1 * y1
+        + c22 * y2 * y2
+        + 2.0 * (c01 * y0 * y1 + c02 * y0 * y2 + c12 * y1 * y2)
+    )
+    return q / det
+
+
 OUT_OF_GATE = 1e9  # assignment cost of pair outside gate
 CONFIRMED = "confirmed"  # Track.status values
 TENTATIVE = "tentative"
@@ -309,6 +337,8 @@ class CvExtendedKalmanFilter:
         # Range-Doppler coupling [s], circular velocity span, fixed per config
         self.k = a_cfg.CHIRP_FC_HZ * a_cfg.T_EFF / a_cfg.CHIRP_BW_HZ
         self.vmax = a_cfg.MAX_VELOCITY
+        # Coupling per detection kind
+        self._cpl = {"up": self.k, "down": -self.k}
 
         # State [x, y, vx, vy] and covariance; set by init()
         self.x = None
@@ -467,13 +497,8 @@ class CvExtendedKalmanFilter:
         # Stack x & P
         x = np.array([f.x for f in a_filters])  # (n,4)
         P = np.array([f.P for f in a_filters])  # (n,4,4)
-        # Stack detections
-        z = np.array([f0.z_of(d) for d in a_dets])  # (n,3)
-        # z = f0.z_of(a_dets) # (n,3)
-        # Get coupling
-        _c = np.array([f0._c(d["kind"]) for d in a_dets])  # (n,)
-
-        R = f0._R_batch(a_dets)  # (n,3,3)
+        # Detections: z (n,3), coupling (n,), R (n,3,3)
+        z, _c, R = f0._parse(a_dets)
 
         # Measurement function
         hx = f0.h(x, _c)
@@ -486,11 +511,12 @@ class CvExtendedKalmanFilter:
 
         # Covariance S = HPH' + R
         H = f0.jacobian_h(x, _c)
-        S = H @ P @ H.swapaxes(-1, -2) + R
+        HP = H @ P  # (n,3,4)
+        S = HP @ H.swapaxes(-1, -2) + R
 
         # Kalman Gain = PH'Si
         # (transpose trick, S & P are symmetric)
-        K = np.linalg.solve(S, H @ P).swapaxes(-1, -2)  #  (n,4,3)
+        K = np.linalg.solve(S, HP).swapaxes(-1, -2)  #  (n,4,3)
 
         # New state
         x_new = x + (K @ y[..., None])[..., 0]
@@ -507,7 +533,7 @@ class CvExtendedKalmanFilter:
         for f, xi, Pi, ni, Ri in zip(a_filters, x_new, P_new, nis.tolist(), R):
             f.x, f.P, f.nis, f.R = xi, Pi, ni, Ri
 
-        # Returnus
+        # Return unrolled v & coupling-corrected r
         v = hx[:, 2] + y[:, 2]
         r = z[:, 0] - _c * v
         return v, r, nis
@@ -528,10 +554,42 @@ class CvExtendedKalmanFilter:
         return np.diag([self.sr**2, s_th**2, self.sv**2])
 
     def _R_batch(self, a_dets):
-        snr_db = np.array([d.get("snr_db", np.nan) for d in a_dets], dtype=float)
-        theta = np.array([d["theta"] for d in a_dets])
-        both = np.array([d["kind"] == "both" for d in a_dets])
+        """
+        Per-detection R, (n,3,3)
+        """
+        return self._parse(a_dets)[2]
 
+    def _parse(self, a_dets):
+        """
+        Detections in one pass:
+        - z = [r, theta rad, v_r] (n,3)
+        - coupling (n,)
+        - R (n,3,3)
+        """
+        cpl = self._cpl
+        a = np.array(
+            [
+                (
+                    d["r"],
+                    d["theta"],
+                    d["v"],
+                    cpl.get(d["kind"], 0.0),
+                    d.get("snr_db", np.nan),  # None --> nan by dtype
+                    d["kind"] == "both",
+                )
+                for d in a_dets
+            ],
+            dtype=float,
+        ).reshape(-1, 6)
+        R = self._R_from(a[:, 1], a[:, 4], a[:, 5] != 0.0)
+        z = a[:, :3].copy()
+        z[:, 1] = np.radians(z[:, 1])
+        return z, a[:, 3], R
+
+    def _R_from(self, theta, snr_db, both):
+        """
+        R (n,3,3) from detection columns: theta & snr_db & both
+        """
         # Fallback
         snr_db = np.where(np.isfinite(snr_db), snr_db, SNR_NOMINAL_DB)
 
@@ -545,7 +603,7 @@ class CvExtendedKalmanFilter:
         # Floor
         s_th = np.maximum(s_th, np.radians(self.sth_min))
 
-        R = np.zeros((len(a_dets), 3, 3))
+        R = np.zeros((len(theta), 3, 3))
         R[:, 0, 0] = self.sr**2
         R[:, 1, 1] = s_th**2
         R[:, 2, 2] = self.sv**2
@@ -556,7 +614,7 @@ class CvExtendedKalmanFilter:
         """
         Returns coupling constant
         """
-        return {"up": self.k, "down": -self.k}.get(a_kind, 0.0)
+        return self._cpl.get(a_kind, 0.0)
 
     def rv(self):
         """
@@ -577,43 +635,51 @@ class CvExtendedKalmanFilter:
 
     @classmethod
     def d2_matrix(cls, a_filters, a_dets):
+        """
+        Squared Mahalanobis distance of every detection to every filter.
+        Coupling adds c * row_2 (v_r) to row_0 (range) of h and H: H = E H0 with
+        E = I + c e0 e2'. So S = E A E' + R, A = H0 P H0' per filter & the
+        6 entries of the symmetric 3x3 S are elementwise over (n_f, n_d).
+
+        The simplification from classical matmul/solve was derived together
+        with Claude Opus, so I do not claim any ownership of it.
+
+        Note: any magic matrix algebra in this func is due to avoiding solve/matmul because
+        they bottle-necked processing time, and our matrix content is already known.
+        """
         f0 = a_filters[0]
         x = np.array([f.x for f in a_filters])  # (n_f,4)
         P = np.array([f.P for f in a_filters])  # (n_f,4,4)
         # h, H without coupling, once per filter
         h0 = f0.h(x, 0.0)  # (n_f,3)
         H0 = f0.jacobian_h(x, 0.0)  # (n_f,3,4)
+        A = H0 @ P @ H0.swapaxes(-1, -2)  # (n_f,3,3)
 
-        z = np.array([f0.z_of(d) for d in a_dets])  # (n_d,3)
+        z, c, R = f0._parse(a_dets)  # (n_d,3), (n_d,), (n_d,3,3)
+        c = c[None, :]  # (1,n_d)
 
-        # Sizes
-        n_f = len(a_filters)
-        n_d = len(a_dets)
+        # Per filter (n_f,1) & per detection (1,n_d) entries
+        def a(i, j):
+            return A[:, i, j, None]
 
-        # Predicted z per pair, coupling added to range
-        coupling = np.array([f0._c(d["kind"]) for d in a_dets])  # (n_d,)
-        zp = np.broadcast_to(h0[:, None], (n_f, n_d, 3)).copy()
-        zp[..., 0] += coupling[None, :] * h0[:, None, 2]
+        def rr(i, j):
+            return R[None, :, i, j]
 
-        # H per pair, coupling added to range row
-        H = np.broadcast_to(H0[:, None], (n_f, n_d, 3, 4)).copy()
-        H[..., 0, :] += coupling[None, :, None] * H0[:, None, 2, :]
+        # S = E A E' + R (symmetric)
+        s00 = a(0, 0) + c * (a(0, 2) + a(2, 0)) + c * c * a(2, 2) + rr(0, 0)
+        s01 = a(0, 1) + c * a(2, 1) + rr(0, 1)
+        s02 = a(0, 2) + c * a(2, 2) + rr(0, 2)
+        s11 = a(1, 1) + rr(1, 1)
+        s12 = a(1, 2) + rr(1, 2)
+        s22 = a(2, 2) + rr(2, 2)
 
-        # Innovation
-        y = z[None] - zp  # (n_f,n_d,3)
-
-        # Wrap angle and velocity
-        y[..., 1] = (y[..., 1] + np.pi) % (2 * np.pi) - np.pi
-        y[..., 2] = (y[..., 2] + f0.vmax) % (2 * f0.vmax) - f0.vmax
-
-        # S = HPH' + R
-        R = f0._R_batch(a_dets=a_dets)  # (n_d,3,3)
-        S = H @ P[:, None] @ H.swapaxes(-1, -2) + R[None]  # (n_f,n_d,3,3)
+        # Innovation, coupling added to predicted range; theta, v wrapped
+        y0 = z[None, :, 0] - (h0[:, 0, None] + c * h0[:, 2, None])
+        y1 = _wrap(z[None, :, 1] - h0[:, 1, None], np.pi)
+        y2 = _wrap(z[None, :, 2] - h0[:, 2, None], f0.vmax)
 
         # d2 = y' S^-1 y
-        return np.einsum(
-            "fdi,fdi->fd", y, np.linalg.solve(S, y[..., None])[..., 0]
-        )  # (n_f,n_d)
+        return _sym3_quad(s00, s01, s02, s11, s12, s22, y0, y1, y2)  # (n_f,n_d)
 
     @classmethod
     def pair_d2(cls, a_filters):
@@ -636,16 +702,17 @@ class CvExtendedKalmanFilter:
 
         # Pair difference
         y = h0[:, None] - h0[None]  # (n, n, 3)
+        y1 = _wrap(y[..., 1], np.pi)
+        y2 = _wrap(y[..., 2], f0.vmax)
 
-        # Wrap angle and velocity
-        y[..., 1] = (y[..., 1] + np.pi) % (2 * np.pi) - np.pi
-        y[..., 2] = (y[..., 2] + f0.vmax) % (2 * f0.vmax) - f0.vmax
+        # Pair covariance S = S_a + S_b
+        def s(i, j):
+            return S_i[:, None, i, j] + S_i[None, :, i, j]
 
-        # Pair covariance
-        S = S_i[:, None] + S_i[None]
-
-        # distance
-        return np.einsum("pqi,pqi->pq", y, np.linalg.solve(S, y[..., None])[..., 0])
+        # distance, closed-form 3x3 (no stacked solve)
+        return _sym3_quad(
+            s(0, 0), s(0, 1), s(0, 2), s(1, 1), s(1, 2), s(2, 2), y[..., 0], y1, y2
+        )
 
     def stop_if_slow(self, a_vbin):
         """
@@ -680,11 +747,14 @@ class Track:  # data only, no logic
     def snapshot(self) -> dict:
         """Plain copy for signals, worker keeps mutating live Track"""
         r, v = self.filter.rv()
+        s = self.filter.state
         return {
             "id": self.id,
             "status": self.status,
             "r": float(r),
             "v": float(v),
+            "x": float(s[0]) if len(s) == 4 else None,
+            "y": float(s[1]) if len(s) == 4 else None,
             "snr_db": float(self.snr_db),
             "age": self.age,
             "nis": None if self.nis is None else float(self.nis),
@@ -784,7 +854,10 @@ class Tracker:
         self.rbin = C_LIGHT / (2 * a_cfg.CHIRP_BW_HZ)
 
         # pick filter class
-        self.filter_cls = CvKalmanFilter
+        if a_cfg.TDM_EN:
+            self.filter_cls = CvExtendedKalmanFilter
+        else:
+            self.filter_cls = CvKalmanFilter
         self.gate = self.filter_cls.GATE
 
     def update(self, a_dets, a_t, a_mti_en) -> list[Track]:
@@ -963,7 +1036,14 @@ class Tracker:
         """
         cfg = self.cfg
         keep = []
-        for trk in self.tracks:
+        # Radial v of every track in one pass, for MTI notch test below
+        vs = []
+        if self.tracks:
+            _, vs = type(self.tracks[0].filter).rv_batch(
+                [t.filter for t in self.tracks]
+            )
+            vs = vs.tolist()
+        for trk, v in zip(self.tracks, vs):
             kin = kinematic(trk.sums, cfg, a_t - trk.birth_t)
             if kin is False:
                 continue  # fails the check: deleted
@@ -985,7 +1065,6 @@ class Tracker:
                 # Confirmed track inside MTI notch (person who stopped) has
                 # no detections by design -> coasts longer
                 limit = cfg.TRACK_DELETE_S
-                _, v = trk.filter.rv()
                 if a_mti_en and trk.status == CONFIRMED and abs(v) < self.vbin:
                     limit = cfg.TRACK_STOP_COAST_S
                     # stopped target must not drift
