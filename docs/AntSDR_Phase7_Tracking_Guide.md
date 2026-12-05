@@ -24,20 +24,20 @@ tests, data association.
 | L3 app, playback, replay | Tracks live and on recordings | L2 |
 | L4 GUI | PPI-first Tracks tab, track list | L3 |
 | L5 tracker in (x, y) | EKF on (r, theta, v_r) | L2 (L4 to display) |
-| L6 real targets | Validation on field recordings | K6 for (r, v), field day 2 for (x, y) |
+| L7 real targets | Validation on field recordings | K6 for (r, v), field day 2 for (x, y) |
 
 ```
 L0 reading -> L1 SNR -> L2 tracker (r, v) -> L3 app/replay -> L4 GUI
                                  \
                                   \
                                   --> L5 tracker (x, y), fake targets with theta0
-Phase 6 K6, field day 1 ----------------------------------> L6a validate (r, v)
-Phase 6 field day 2 (patches + TDM on air, psi0 set) -----> L6b validate (x, y)
+Phase 6 K6, field day 1 ----------------------------------> L7a validate (r, v)
+Phase 6 field day 2 (patches + TDM on air, psi0 set) -----> L7b validate (x, y)
 ```
 
 **Done** when synthetic tests pass, loopback fake targets track live, real targets
 track on recordings: (r, v) on K6's, (x, y) on field day 2's. Phase closes after
-Phase 6's field days; everything before L6 can run now.
+Phase 6's field days; everything before L7 can run now.
 
 **Not in this phase**: drones; JPDA, MHT, PMBM/PHD; a particle filter; clustering in the
 core; recording tracks (they are deterministic from detections and timestamps, so replay
@@ -102,7 +102,7 @@ Constant-velocity filter, steady state under 8 m/s^2 braking, 25 CPI/s, `sr` 0.7
 
 - Measured v cuts lag ~tenfold: braking car shows new speed next CPI.
 - At `sa` 3 hard braking puts mean NIS at 9.21 gate, track drops out.
-  Normal braking (3 m/s^2) gives NIS 3. Raising `sa` costs little noise bc v is measured. **Default `sa` = 10** (5 until 2026-11-12), tuned by NIS (L0 exercise 1, L6).
+  Normal braking (3 m/s^2) gives NIS 3. Raising `sa` costs little noise bc v is measured. **Default `sa` = 10** (5 until 2026-11-12), tuned by NIS (L0 exercise 1, L7).
 - Why 10: mean NIS hides tail. On L2 tracker (30 runs each, 25 CPI/s, Pd 0.9,
   6.5's fail floor in place) share of runs keeping one ID:
 
@@ -295,7 +295,7 @@ where k = CHIRP_FC_HZ * T_EFF / CHIRP_BW_HZ   # ~0.012 s, dsp.md "Range-Doppler 
     - `sa` = 10 m/s^2 (3.3)
     - Fixed R to start; per-detection scaling from `snr_db` is upgrade (Section 10).
     - `sr` and `sv` cover measurement noise only. On car strongest reflection wanders
-      over body (gtrack car gate +-4 m, +-2 m/s): expect L6a to need larger
+      over body (gtrack car gate +-4 m, +-2 m/s): expect L7a to need larger
       `sr` for cars (Section 10).
 - **Why DWNA**: Labbe and gtrack (2.3) recommend continuous model (CWNA,
   `Q = q * [[dt^3/3, dt^2/2], [dt^2/2, dt]]`) for irregular dt. Measured 2026-11-06, 8 m/s^2
@@ -379,7 +379,7 @@ where k = CHIRP_FC_HZ * T_EFF / CHIRP_BW_HZ   # ~0.012 s, dsp.md "Range-Doppler 
     At the defaults (25 CPI/s): car 15 m/s ~0.35 s, bike 5 m/s ~0.7 s, walker 1.5 m/s
     ~1.6 s; below ~0.65 m/s nothing decides within W, so 3 s.
   - Pass delay assumes sr and sv match real noise: NIS (mean 2) on real targets
-    checks that (L6a). Fake targets give NIS ~0, so L3 could not.
+    checks that (L7a). Fake targets give NIS ~0, so L3 could not.
   - Spur too slow to decide within W passes as stationary; with MTI on, one near v = 0
     sits in notch, removed before detection anyway.
 - **Delete by time**, not by CPI count:
@@ -541,7 +541,7 @@ Done when (a)-(k), (p)-(s) and the delay check pass.
   emits `tracks`. Seek resets tracker, warms up again from new
   position.
 - **Replay**: default output is one JSON line per CPI with tracks, incl. NIS, for
-  offline tuning (L6). `--track` runs tracker on session recorded without it;
+  offline tuning (L7). `--track` runs tracker on session recorded without it;
   `--set TRACK_X=V` (repeatable) overrides tracking fields only, so the detections stay
   exact. `--check` stays detections-only.
 
@@ -670,7 +670,7 @@ detections per CPI), from the sessions' `index.csv`:
   radar at origin, y along boresight, theta > 0 towards antenna B (`CLAUDE.md`).
 - Q: 6.3 block on (x, vx) and on (y, vy), with `TRACK_STD_A_XY` (10, from L0
   exercise 3: covers linearization error). Cartesian state removes passing
-  geometry that set (r, v) value (3.3), so tune the two apart in L6.
+  geometry that set (r, v) value (3.3), so tune the two apart in L7.
 - Units: `theta` in target dicts is degrees; filter works in radians.
 - Measurement and Jacobian:
 
@@ -690,7 +690,7 @@ detections per CPI), from the sessions' `index.csv`:
     60-75 deg) R would blow up.
   - 0.5 deg suits fake targets. On air expect 1-2 deg: psi0 set by walking reflector
     (G6 10.2), turntable curve leaves residual, near car wider than
-    thermal sigma (4.5 m at 30 m is 8 deg). L6b sets it by NIS.
+    thermal sigma (4.5 m at 30 m is 8 deg). L7b sets it by NIS.
 - Innovations: theta wrapped to [-pi, pi), v_r wrapped as in 6.3. Range row carries
   per-kind coupling of 6.3 (`r + k v_r` for "up").
 - Start from one detection: position from (r, theta); velocity = v_r along line of
@@ -737,11 +737,11 @@ Rules in `.claude/rules/tracking.md`. The spec above stands, except:
   from stopped one (Section 10).
 - (m) needs no Section 10 upgrade: position holds, only heading lags (sideways
   velocity off by up to ~6 m/s for few seconds). NIS stays ~3 through turn, so
-  NIS-triggered adaptive Q would never fire; if lag matters in L6b, try CA or IMM.
+  NIS-triggered adaptive Q would never fire; if lag matters in L7b, try CA or IMM.
 - Uncalibrated angle (psi0 not set, TX1 -> RX1 leak): on the `20261121-12*` / `-13*`
   runner sessions 13-52 % of confirmed-track misses are detections in the (r, v) gate with
   theta 5-15 deg off, so the EKF splits tracks the KF holds. A 4-8 deg
-  `TRACK_STD_THETA_MIN_DEG` recovers most of it; L6b sets it by NIS once psi0 is set.
+  `TRACK_STD_THETA_MIN_DEG` recovers most of it; L7b sets it by NIS once psi0 is set.
 
 ---
 
@@ -750,12 +750,12 @@ Rules in `.claude/rules/tracking.md`. The spec above stands, except:
 | Symptom (tests or recordings) | Add |
 |---|---|
 | NIS spikes at manoeuvres, tracks lag (test m, recordings) | Adaptive Q (Labbe's continuous adjustment: scale Q up when the NIS passes ~4-5, well under the gate) or an IMM (a quiet CV model plus an agile one), or a constant-acceleration (CA) state `[x, y, vx, vy, ax, ay]` (gtrack's default) |
-| EKF NEES inconsistent after track start (test n, L6b) | UKF behind the same interface (~30 % lower NEES at 300 m, 13 dB) |
+| EKF NEES inconsistent after track start (test n, L7b) | UKF behind the same interface (~30 % lower NEES at 300 m, 13 dB) |
 | NIS depends on SNR | R scaled per detection from `snr_db` |
-| NIS high on cars, normal on walkers (L6a) | A target-extent term in R (gtrack's dispersion `C_D`, estimated per track) |
-| Theta NIS high on near cars, normal far out (L6b) | An extent term in R's theta: `(width / r)^2` added to sigma_theta^2 |
+| NIS high on cars, normal on walkers (L7a) | A target-extent term in R (gtrack's dispersion `C_D`, estimated per track) |
+| Theta NIS high on near cars, normal far out (L7b) | An extent term in R's theta: `(width / r)^2` added to sigma_theta^2 |
 | Slow tracks on trees and bushes in wind (pass as stationary after W) | `TRACK_MIN_SPEED`, then the 2-pulse canceller (`TODO.md`, open small items) |
-| Crossing walker's velocity zeroed while coasting in TDM (speed estimate +-0.5 m/s vs the 1.01 m/s bin; the check also fires on single misses while still detected; test (o) prints the shares) | P-aware stop test or threshold margin in `stop_if_slow`; decide on L6b data |
+| Crossing walker's velocity zeroed while coasting in TDM (speed estimate +-0.5 m/s vs the 1.01 m/s bin; the check also fires on single misses while still detected; test (o) prints the shares) | P-aware stop test or threshold margin in `stop_if_slow`; decide on L7b data |
 | L5 tentative tracks (sideways sigma 10 m/s) grab clutter | Cap the gate's size in metres (gtrack's `DepthLimit`, `WidthLimit`) |
 | Duplicate tracks on one car or person | NMS Doppler window in m/s instead of bins (TDM doubles micro-Doppler in bins; this changes detections, so `replay --check` on older sessions needs the old setting), then clustering (DBSCAN in (r, v), or gtrack's centroid) |
 | Tracks swap when targets crowd | JPDA |
@@ -790,9 +790,9 @@ Q unchanged. Clutter associated to track looks like manoeuvre, can trigger it to
   (psi0 not set, leak). Raise `TRACK_STD_THETA_MIN_DEG` (9.3).
 - **Tracks restart after seek** -> expected: playback resets tracker.
 
-## 12. L6 - real targets
+## 12. L7 - real targets
 
-- **L6a, (r, v), on K6's recordings** (Phase 6 field day 1: cars, people, bikes, a quiet
+- **L7a, (r, v), on K6's recordings** (Phase 6 field day 1: cars, people, bikes, a quiet
   stretch; software mode and fabric /8):
   - approaching car reads v < 0;
   - tune `sa`, `sr`, `sv` by NIS (`replay --track --set TRACK_STD_A=...`): mean NIS ~2 on steady targets, per
@@ -813,7 +813,7 @@ Q unchanged. Clutter associated to track looks like manoeuvre, can trigger it to
     - **Slow tracks on vegetation** in wind (Section 10).
   - K6's padded recording (G6 7, step 6) is SNR field day 2 will have: check
     confirmation and ID hold survive there, not only at grid's 30 dBi.
-- **L6b, (x, y), on field day 2's recordings** (patches on air, TDM, psi0 set): person
+- **L7b, (x, y), on field day 2's recordings** (patches on air, TDM, psi0 set): person
   walking known line and car along road trace their paths on PPI; NEES and NIS
   are sane; sideways lag is judged against test (m).
 
@@ -821,6 +821,6 @@ Done when both hold. Phase 7 closes then.
 
 ## 13. What moved from Phase 6
 
-K3 became L1-L4; K11's tracker became L5; K11's field day 2 stays in Phase 6, feeds L6b.
+K3 became L1-L4; K11's tracker became L5; K11's field day 2 stays in Phase 6, feeds L7b.
 G6 13.3 (tracking reading) became Section 4, and the 2026-09-30 research note
 `docs/tracking_algorithms.md` was folded into Sections 2-4 and 10.

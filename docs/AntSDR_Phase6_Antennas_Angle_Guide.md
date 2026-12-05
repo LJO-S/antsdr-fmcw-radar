@@ -561,7 +561,7 @@ it.
 
 ### 10.2 K11 - field day 2
 
-The (x, y) tracker moved to Phase 7 (L5); this step records what it validates on (L6b).
+The (x, y) tracker moved to Phase 7 (L5); this step records what it validates on (L7b).
 
 - One change at a time: the RX column in place of the grid (COTS sector still TX),
   then the TX board through the switch with TDM on. Set the TX gain per 9.6 at each TX
@@ -574,7 +574,7 @@ The (x, y) tracker moved to Phase 7 (L5); this step records what it validates on
 - Then a person walking a known path and a car along a road. Record everything.
 
 Done when psi0 is set, a person walking a known line traces it on the PPI (K10's
-field check), and the recordings exist for Phase 7's L6b.
+field check), and the recordings exist for Phase 7's L7b.
 
 ---
 

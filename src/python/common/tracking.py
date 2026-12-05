@@ -845,7 +845,7 @@ class Tracker:
         self.rbin = C_LIGHT / (2 * a_cfg.CHIRP_BW_HZ)
 
         # pick filter class
-        if a_cfg.TDM_EN:
+        if a_cfg.TDM_EN and not a_cfg.TRACK_FORCE_RV:
             self.filter_cls = CvExtendedKalmanFilter
         else:
             self.filter_cls = CvKalmanFilter

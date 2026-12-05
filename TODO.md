@@ -1,34 +1,27 @@
 
 # TODO
 
----------------------------------------------------------------
-Ludvig's DO-NOT-FORGET:
-- Range IF filter
-- 0 Angle with splitter
-- Angle tracker with fake targets
-
----------------------------------------------------------------
-
 # Order
-1. Start on angle estimation:
-2. SMA Tee?
-3. Fix 3D-case and order the case parts + JPH shit
 
 # Roadmap
 
 Roadmap for the FMCW radar.
 
-**This file tracks unfinished work only.** Completed parts get one line. Design
-conclusions go to `.claude/rules/` (area) or `CLAUDE.md` (project-wide) per close-out
-rule in `CLAUDE.md`. No narrative here.
+**This file tracks unfinished work only.** 
+
+      - Completed parts get one line. 
+
+      - Design conclusions go to `.claude/rules/` (area) or `CLAUDE.md` (project-wide) per close-out rule in `CLAUDE.md`. 
+      
+      - No narrative here.
 
 Current state (2026-12-01): Parts A-G and I done. **Parts K (Phase 6) and L
 (Phase 7, tracking) active**:
 K0-K2, K4, K5, K7, K8, K10, L0-L5 done. FMC5 (TDM +
 `tx_sel` on J30) on hardware. Fabric /8 ran on cable RF (K7 bench, K10) not
 on air (K6). K9 boards arrived 2026-11-09, S-params measured, turntable next.
-**Next: K6 on first dry day** - only real data source for L6a. Tracker tuned on
-synthetic noise until then. Meanwhile K9 turntable (psi0 for L6b angle data).
+
+**Next: K6 on first dry day** - only real data source for L7a. Meanwhile K9 turntable (psi0 for L7b angle data).
 Part H deferred. Part J (`docs/archive/optionals.md`) blocks nothing, runs in parallel.
 
 ---
@@ -60,19 +53,6 @@ Part H deferred. Part J (`docs/archive/optionals.md`) blocks nothing, runs in pa
 - [ ] MTI beyond mean subtraction: 2-pulse canceller (`x[k] - x[k-1]`, wider notch,
       3 dB SNR cost), then exponential-average clutter map. Part G needed no change,
       so only if clutter becomes a problem.
-- [ ] Frame sync (software mode): earliest-peak-above-threshold lock instead of argmax.
-- [ ] 1/R^2 amplitude realism via `soft_model.add_amplitude`.
-- [ ] Offline soft model runs with MTI_EN both ways (detector self-test regression).
-- [ ] I5b - ADI FIR reclaim, deferred until fabric FFT runs short of DSPs (99/220
-      used; range + Doppler FFT ~10-35, 2D FFT bound by corner-turn
-      BRAM not DSPs). Delete four unused ADI FIRs (44 DSPs; recipe in archived
-      Phase 5 guide, Section 4.2 - easy to miss: `logic_or/Op1 <- dac_valid_i0`, and
-      `rm` e200 `.dtb` after dtsi edit). Halfband fold done (folded FIR,
-      48 -> 24). Done when software mode and `dechirp_verify.py --ab` still pass.
-- [ ] Spur source (`docs/rf_and_regulatory.md` "Spurs riding the chirp"): halve
-      `CHIRP_BW_HZ` (spur ranges double, targets stay), then power board from
-      another supply (which family is external).
-
 ---
 
 ## Part K - Phase 6: RF bench, patch antennas, 2T1R angle (active)
@@ -151,7 +131,7 @@ moved to Part L 2026-11-05.
       step 0 skipped. Rules in `.claude/rules/dsp.md`.
 
 - [ ] K11 - field day 2 (G10.2): patches on air, one change at a time. psi0 first,
-      from walked corner reflector (K9). Records sessions L6b validates on.
+      from walked corner reflector (K9). Records sessions L7b validates on.
       (x, y) tracker moved to Part L (L5).
   - [ ] **TX gain at every TX antenna swap**: ~-5 dB for sector, 0 dB for patches.
         0 dB into sector is ~20 dBm EIRP, 6 dB over cap (G9.6)
@@ -163,41 +143,57 @@ moved to Part L 2026-11-05.
 ## Part L - Phase 7: tracking (active, in parallel with Part K)
 
 Spec: `docs/AntSDR_Phase7_Tracking_Guide.md` ("G7" = its sections). Split out of
-Phase 6 on 2026-11-05. L0-L5 done; L6 waits on K6 and K11. The `20261102-19*`
+Phase 6 on 2026-11-05. L0-L5 done; L7 waits on K6 and K11. The `20261102-19*`
 reference sessions (spur test, L1 check) are on the laptop and the desktop.
 
 - [x] L0 - reading + exercises (G7 4, 2026-11-09): `scripts/tracking/`. GNN is enough;
       EKF for L5 with `sa` 10. Results in G7 4.
+
 - [x] L1 - `snr_db` per detection (G7 5, 0bc278d, rules in `dsp.md`): old sessions check
       exact (eight `20261102-*`, laptop 2026-11-13), +20 dB/decade of `amp`, new session
       `20261114-141729` (fabric, loopback, 762 CPIs) `replay --check` OK.
+
 - [x] L2 - tracker in (r, v), `common/tracking.py` (G7 6; 3152b8f, fba89b4, f22ea44):
       tests (a)-(k), (p)-(s) pass (2026-11-15, bars and numbers in G7 6.9); confirm needs
-      a hit on that CPI; 0.3 ms/CPI at 4 tracks, 1.7 at 96. Fail floor -> L6a
+      a hit on that CPI; 0.3 ms/CPI at 4 tracks, 1.7 at 96. Fail floor -> L7a
+
 - [x] L3 - app, playback, replay (G7 7, fba89b4, rules in `app.md`; capture stamp in
       `sdr.md`): board 2026-11-14, loopback /8, 3 fake targets: one ID each, held 100 %,
       no other confirmed track; tracker 0.47 ms/CPI, 45.8 vs 47.0 CPIs/s off.
+
 - [x] L4 - GUI layout A (G7 8 + 8.1, from 141e42f; rules in `app.md`): board 2026-11-16,
       loopback /8, 3 fake targets, also TDM and triangle + TDM: click-select, History
       track colours, MTI, Record, RE-CONFIGURE incl. a failing one, playback with seek OK.
       Sawtooth 40.6 / 42.3 / 44.3 CPIs/s on Tracks / Signal / History, under L3's 45.8:
       accepted (G7 8.1).
+
 - [x] L5 - tracker in (x, y) (G7 9; rules in `tracking.md`): EKF on (r, theta, v_r),
       picked by `TDM_EN`, batched with closed-form gating.
-- [ ] L6 - real targets (G7 12)
-  - L6a, K6 recordings: approaching car v < 0; tune `sa`, `sr`, `sv` by NIS per class;
+
+- [ ] L6 - cleanup: do a cleanup of files and directories not needed anymore. 
+
+- [ ] L7 - real targets (G7 12)
+  - L7a, K6 recordings: approaching car v < 0; tune `sa`, `sr`, `sv` by NIS per class;
     spurs never confirm. Decide `|v_mean| / 2` fail floor on walker's range wander
     (1 m/s, 0.5 m rms / 1 s keeps ID in 20-27 % of runs, test (r) prints it, 100 % with
     absolute 1 m/s floor). Expect larger `sr` for cars: 2 m rms / 2 s range wander
     keeps ID in 3 % of runs at `sr` 0.7, 97 % at 1.5. Fabric recordings only,
     software mode runs ~4 CPIs/s
-  - L6b, K11 recordings: walked line and a car traced on the PPI; NEES/NIS sane
-  - L6b: decide `stop_if_slow` for crossing walkers in TDM (G7 10)
-  - L6b: set `TRACK_STD_THETA_MIN_DEG` by NIS once psi0 is set (uncalibrated sessions
+  - [ ] L7a batch tuning on existing real-air sessions, no board: agent runs KF
+        (`--set TRACK_FORCE_RV=1`) on each session's `detections.jsonl`, sweeps `sa`, `sr`,
+        `sv` per class (by speed: walker, runner / bike, car) and per mode (TDM vs sawtooth,
+        128 vs 256 reps). Range / v innovation variance -> `sr` / `sv`, innovation
+        whiteness -> `sa`, NIS mean ~2, track continuity. Tune on some sessions, check on
+        rest, user spot-checks outliers in playback. Needs session list + one line per
+        session (content, direction of motion)
+  - L7b, K11 recordings: walked line and a car traced on the PPI; NEES/NIS sane
+  - L7b: decide `stop_if_slow` for crossing walkers in TDM (G7 10)
+  - L7b: set `TRACK_STD_THETA_MIN_DEG` by NIS once psi0 is set (uncalibrated sessions
     need ~4 deg, G7 9.3)
   - Expect, count, don't fix (G7 12): multipath ghosts confirm (obey
     dr/dt = v), fades at fixed ranges from ground bounce (58, 29, 19 m for 1.5 m and
     1.0 m heights), slow tracks on vegetation
+    
   - [ ] Check confirmation and ID hold on K6's padded recording (patch-class SNR)
 
 ---
@@ -210,7 +206,6 @@ linearly, TX power buys range^(1/4)).
 
 - [ ] LNA at the RX antenna (sets system NF, ~+20 dB / NF ~1.3 dB class) + 3-6 dB
       pad between LNA and RX port. Re-run MGC window sweep.
-- [ ] BPF 5725-5875 MHz on RX (blocks WiFi/LTE blockers once the LNA raises gain).
 - [ ] PA last: FPV 2W class, 100% duty (FMCW!) -> heatsink + fan; bias sequencing
       via Zynq GPIO (Vg before Vd, never enable without load) per the block diagram.
 - [ ] TX harmonic LPF (11.6 GHz) before the antenna once the PA is in.

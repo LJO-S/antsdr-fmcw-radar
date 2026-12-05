@@ -266,6 +266,8 @@ class RadarConfig:
             "group": "tracking",
         },
     )
+    # Force ordinary Kalman filter (debug purpose)
+    TRACK_FORCE_RV: bool = False
     # Confirm track if hits in M-of-N CPIs
     TRACK_CONFIRM_M: int = field(
         default=3,
