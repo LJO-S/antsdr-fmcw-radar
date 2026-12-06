@@ -10,7 +10,7 @@ FMCW radar at **5.8 GHz** on an ANTSDR E200 (Zynq + AD9361). Two tracks run in p
 
 **`TODO.md` is the roadmap and authority on status** - read before planning work.
 It tracks **unfinished work only**: closed part = one line there. Conclusions go
-where they get loaded: each rule with one-line reason into area's rule file (this file
+where loaded: each rule with one-line reason into area's rule file (this file
 if project-wide). Measurements and history into `docs/` or commit message. No narrative
 growing back in `TODO.md`.
 User goal is learning RF engineering so Part K favours hands-on RF over more FPGA work.
@@ -84,7 +84,6 @@ src/python/                 # import root
   tests/           # board-free suites (test_dsp, test_soft_model, test_target_sim, test_recorder,
                    #   test_fabric_ctl, test_tracking, test_block_clock,
                    #   test_gui (offscreen Qt)), each run as __main__
-  image.png, image-1.png  # screenshots of other radar GUIs, kept as reference
 docs/              # AntSDR_Phase6_Antennas_Angle_Guide.md (Part K spec, active),
                    #   AntSDR_Phase7_Tracking_Guide.md (Part L spec, tracking, active),
                    #   firmware-branch-workflow.md, rf_and_regulatory.md,
@@ -93,14 +92,14 @@ docs/              # AntSDR_Phase6_Antennas_Angle_Guide.md (Part K spec, active)
 hardware/          # materials.md (phased buy list), bench_measurements.md (K4/K7 predict /
                    #   measure / explain tables), fmcw_58ghz_block_diagram.svg
 firmware/          # submodule stack (see `.claude/rules/hdl.md`), branch e200-custom
-scripts/bringup/   # hardware bringup references (reference.py, trx_loopback.py, pluto_sdr_ref.py)
-                   #   + dechirp_verify.py (sw vs fabric RD map at --decimate 1|8; --ab fabric
+scripts/bringup/   # dechirp_verify.py (sw vs fabric RD map at --decimate 1|8; --ab fabric
                    #   /1 vs /8 with fake targets; --rate S headless CPIs/s; --sweep delay)
                    #   + decim_ramp_check.py (ramp through the decimator, bit-exact vs
                    #   decimate_golden; --sync measures the frame trim)
 scripts/angle/     # K10 TDM angle exercise (tdm_exercise.py)
-scripts/tracking/  # L0 exercises (ex1 NIS, ex2 crossing, ex3 EKF vs UKF) + field_cases.py
-scripts/antenna_design/  # K8 openEMS patch sim + eps_r sweep + KiCad (patch, line-pair); own README
+scripts/tracking/  # L0 exercises (ex1 NIS, ex2 crossing, ex3 EKF vs UKF, shared kf.py) + field_cases.py
+scripts/antenna_design/  # K8/K9 openEMS sims (patch, line pair, column, SMA launch), VNA analysis,
+                   #   KiCad (K8 patch + line pair, K9 tx/rx), turntable recipe + mount; own README
                    #   (runs in the openEMS venv, not .venv)
 data/info.txt      # iio_info dump of the board
 vhdl_ls.toml       # rust_hdl LSP config, points at firmware/.../projects/e200

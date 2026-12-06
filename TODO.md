@@ -5,23 +5,24 @@
 
 # Roadmap
 
-Roadmap for the FMCW radar.
+Roadmap for FMCW radar.
 
 **This file tracks unfinished work only.** 
 
       - Completed parts get one line. 
 
-      - Design conclusions go to `.claude/rules/` (area) or `CLAUDE.md` (project-wide) per close-out rule in `CLAUDE.md`. 
+      - Design conclusions -> `.claude/rules/` (area) or `CLAUDE.md` (project-wide) per close-out rule in `CLAUDE.md`. 
       
       - No narrative here.
 
 Current state (2026-12-01): Parts A-G and I done. **Parts K (Phase 6) and L
 (Phase 7, tracking) active**:
 K0-K2, K4, K5, K7, K8, K10, L0-L5 done. FMC5 (TDM +
-`tx_sel` on J30) on hardware. Fabric /8 ran on cable RF (K7 bench, K10) not
-on air (K6). K9 boards arrived 2026-11-09, S-params measured, turntable next.
+`tx_sel` on J30) on hardware. Fabric /8 + TDM on air 2026-11-19/21 (patch TX, K11).
+K9 boards arrived 2026-11-09, S-params measured, turntable next.
 
-**Next: K6 on first dry day** - only real data source for L7a. Meanwhile K9 turntable (psi0 for L7b angle data).
+**Next: L7a** on 11-19 / 11-21 sessions. K9 turntable (angle curve for L7b). K6 COTS-only
+steps on dry day.
 Part H deferred. Part J (`docs/archive/optionals.md`) blocks nothing, runs in parallel.
 
 ---
@@ -52,16 +53,15 @@ Part H deferred. Part J (`docs/archive/optionals.md`) blocks nothing, runs in pa
 
 - [ ] MTI beyond mean subtraction: 2-pulse canceller (`x[k] - x[k-1]`, wider notch,
       3 dB SNR cost), then exponential-average clutter map. Part G needed no change,
-      so only if clutter becomes a problem.
+      so only if clutter becomes problem.
 ---
 
 ## Part K - Phase 6: RF bench, patch antennas, 2T1R angle (active)
 
 Spec: `docs/AntSDR_Phase6_Antennas_Angle_Guide.md` ("G" = its sections).
-Rewritten 2026-09-28: angle from two switched TX antennas (2T1R TDM), not two
-receivers - 2R2T caps E200 at 30.72 MSPS = ~6 m bins (G1.2). Phase is for
-learning RF: VNA, soldering, RF components, antennas. Software lane first, order
-RF kit (K4, K5) meanwhile. Each lane starts with its reading in G13.
+Rewritten 2026-09-28: angle from two switched TX antennas (2T1R TDM) not two
+receivers - 2R2T caps E200 at 30.72 MSPS = ~6 m bins (G1.2). Phase = learning RF:
+VNA, soldering, RF components, antennas. Software lane first, order RF kit (K4, K5) meanwhile. Each lane starts with reading in G13.
 Fabric FFT/CFAR not planned - decision gate in G11. Tracking (K3, K11 tracker)
 moved to Part L 2026-11-05.
 
@@ -69,10 +69,10 @@ moved to Part L 2026-11-05.
       30.72 MSPS, which moved the angle plan to 2T1R. Fallback in G App. B,
       details in `.claude/rules/hdl.md` "2R2T mode".
 - [X] K1 - profile the host (G2), `offline/profile_cpi.py` (2026-09-28, fabric /8,
-      sawtooth): `process_cpi` ~25 ms whatever the fake-target count K (CFAR 19 ms of
+      sawtooth): `process_cpi` ~25 ms whatever fake-target count K (CFAR 19 ms of
       it); `apply_if` ~2.5 ms per fake target (7 ms at K 0, 131 at K 50), so ~30 CPI/s
-      at K 0 and 6 at K 50. Triangle + MTI doubles both. The optionals moved to the
-      host DSP pass (Open small items); the GUI slot was dropped (2026-10-30: ~5 ms
+      at K 0 and 6 at K 50. Triangle + MTI doubles both. Optionals moved to
+      host DSP pass (Open small items); GUI slot dropped (2026-10-30: ~5 ms
       at 20 detections, in the GUI thread).
 - [X] K2 - recorder + replay (G3, 2026-09-29): `online/recorder.py`, `offline/replay.py`
       (`--check` exact on a 60 s loopback session), `offline/playback.py`.
@@ -93,29 +93,32 @@ moved to Part L 2026-11-05.
 - [X] K8 - single patch on FR4 (G9.3): sim, fab, SMAs, VNA, eps_r. Closed 2026-10-23
       (`scripts/antenna_design/results.md`, K8 "Measured"): patch eps_r **4.61** (launch
       removed), line pair 4.85 (eps_eff 3.83, lambda_g 26.4 mm, 0.0195 dB/mm, tan d
-      0.018-0.019). 0.24 gap misses 0.1 target. Lines' value taken as setup artefact
-      (unverified), K9 designed at **4.6**. Patch value robust to launch differences
+      0.018-0.019). 0.24 gap misses 0.1 target: two laminate panels, lines right (settled
+      by K9 witness 2026-11-09). K9 designed at **4.6**. Patch value robust to launch differences
       (4.37-4.65). SMA launch S11 -6 to -8 dB (sim -33), cause open (not fixed for K9).
 - [ ] K9 - columns + bench (G9.4-9.5): TX 2x(1x8) at lambda/2, RX 1x8; S11,
       coupling, isolation vs spacing, gain +-1 dB, pattern + A-B phase vs angle.
       Re-tuned at eps_r 4.6 2026-10-23 (`results.md`, K9; run files in
       `scripts/antenna_design/column/`): 10.8 dBi, S11 -18 dB, tilt -0.7 deg.
-      Boards (KiCad + Gerbers in `scripts/antenna_design/tx/`, `rx/`) measured on the VNA
+      Boards (KiCad in `scripts/antenna_design/tx/`, `rx/`) measured on the VNA
       2026-11-09 (`results.md`, K9 "Measured"): batch eps_r **~4.8** not 4.6 (witness
       tab) -> expect 1.5-1.8 dB less gain, ~5 deg tilt at 5.8 GHz. Column S11 -6.5 to
       -8.4 dB worst in band (launch, S11 cannot set fc), coupling A-B -25.8 dB. Cut witness
-      tab off only after turntable calibration (9.5).
-      Turntable (9.5) on LiteVNA, not E200: recipe in
-      `scripts/antenna_design/k9_turntable.md` (2026-11-02, **not in git and not on the
-      desktop as of 2026-11-12**: commit from laptop). In radar E200's
-      TX1 -> RX1 leak lands ~1 range bin from the path, common to A and B and only ~5-10 dB
-      under it (estimate from K7): psi off by tens of deg, under 1 deg at 30 deg needs it
-      ~30 dB down. VNA gives curve shape. Radar adds one offset, constant to
+      tab only after turntable calibration (9.5). **Boards kept, no re-spin** (2026-12-05):
+      +0.2 eps_r is past fc's +-0.08 window, so fc + mount tilt from elevation cut.
+      Turntable (9.5) on LiteVNA not E200: recipe + prep checklist in
+      `scripts/antenna_design/k9_turntable.md`. In radar E200's
+      TX1 -> RX1 leak lands ~1 range bin from path, common to A and B and only ~5-10 dB
+      under it (estimate from K7): psi off by tens of deg. Under 1 deg at 30 deg needs it
+      ~30 dB down. VNA gives curve shape. Radar adds one offset constant to
       ~1 deg of psi (E200 TX1 port against switch's state-dependent RFC match,
-      -8 / -10 dB): psi0, set on field day 2 (K11) from corner reflector carried
-      radially along boresight at >= 1.5 m/s, >= 20 m out, MTI on (moving, so MTI removes
+      -8 / -10 dB): psi0 set on field day 2 (K11) from corner reflector carried
+      radially along boresight at >= 1.5 m/s, >= 20 m out, MTI on (moving so MTI removes
       leak, TX-RX coupling and clutter from its cell). K10 cable test skipped step 0
-      and in-rig VNA, so offset model unconfirmed: psi0 comes from field.
+      and in-rig VNA so offset model unconfirmed: psi0 comes from field.
+  - [ ] Turntable prep (`k9_turntable.md` checklist)
+  - [ ] Azimuth sweep A and B (`k9_turntable.md` 5): pattern + A-B phase curve, K10's lookup
+  - [ ] Isolation vs spacing outdoors (`k9_turntable.md` 7)
   - [ ] Elevation cut on turntable (`k9_turntable.md` 8): gives tilt -> fc (window in
         `CLAUDE.md`) and mount tilt
   - [ ] Gain by two-antenna method on VNA too, not E200: same leak (G9.5)
@@ -132,7 +135,8 @@ moved to Part L 2026-11-05.
 
 - [ ] K11 - field day 2 (G10.2): patches on air, one change at a time. psi0 first,
       from walked corner reflector (K9). Records sessions L7b validates on.
-      (x, y) tracker moved to Part L (L5).
+      (x, y) tracker moved to Part L (L5). Partial runs, psi0 unset:
+      `data/sessions/20261119-22*` (RX column), `20261121-12*` / `-13*` (sector RX).
   - [ ] **TX gain at every TX antenna swap**: ~-5 dB for sector, 0 dB for patches.
         0 dB into sector is ~20 dBm EIRP, 6 dB over cap (G9.6)
   - [ ] psi0 to +-3 deg of psi is enough: error is mostly map rotation (G10.2)
@@ -143,8 +147,8 @@ moved to Part L 2026-11-05.
 ## Part L - Phase 7: tracking (active, in parallel with Part K)
 
 Spec: `docs/AntSDR_Phase7_Tracking_Guide.md` ("G7" = its sections). Split out of
-Phase 6 on 2026-11-05. L0-L5 done; L7 waits on K6 and K11. The `20261102-19*`
-reference sessions (spur test, L1 check) are on the laptop and the desktop.
+Phase 6 2026-11-05. L0-L5 done. L7 waits on K6 and K11. `20261102-19*`
+reference sessions (spur test, L1 check) on laptop and desktop.
 
 - [x] L0 - reading + exercises (G7 4, 2026-11-09): `scripts/tracking/`. GNN is enough;
       EKF for L5 with `sa` 10. Results in G7 4.
@@ -155,7 +159,7 @@ reference sessions (spur test, L1 check) are on the laptop and the desktop.
 
 - [x] L2 - tracker in (r, v), `common/tracking.py` (G7 6; 3152b8f, fba89b4, f22ea44):
       tests (a)-(k), (p)-(s) pass (2026-11-15, bars and numbers in G7 6.9); confirm needs
-      a hit on that CPI; 0.3 ms/CPI at 4 tracks, 1.7 at 96. Fail floor -> L7a
+      hit on that CPI; 0.3 ms/CPI at 4 tracks, 1.7 at 96. Fail floor -> L7a
 
 - [x] L3 - app, playback, replay (G7 7, fba89b4, rules in `app.md`; capture stamp in
       `sdr.md`): board 2026-11-14, loopback /8, 3 fake targets: one ID each, held 100 %,
@@ -170,7 +174,8 @@ reference sessions (spur test, L1 check) are on the laptop and the desktop.
 - [x] L5 - tracker in (x, y) (G7 9; rules in `tracking.md`): EKF on (r, theta, v_r),
       picked by `TDM_EN`, batched with closed-form gating.
 
-- [ ] L6 - cleanup: do a cleanup of files and directories not needed anymore. 
+- [x] L6 - cleanup (2026-12-05): bring-up refs, `src/c/`, GUI screenshots, generated md,
+      L3/L4 loopback sessions removed.
 
 - [ ] L7 - real targets (G7 12)
   - L7a, K6 recordings: approaching car v < 0; tune `sa`, `sr`, `sv` by NIS per class;
@@ -184,8 +189,8 @@ reference sessions (spur test, L1 check) are on the laptop and the desktop.
         `sv` per class (by speed: walker, runner / bike, car) and per mode (TDM vs sawtooth,
         128 vs 256 reps). Range / v innovation variance -> `sr` / `sv`, innovation
         whiteness -> `sa`, NIS mean ~2, track continuity. Tune on some sessions, check on
-        rest, user spot-checks outliers in playback. Needs session list + one line per
-        session (content, direction of motion)
+        rest, user spot-checks outliers in playback. Sessions: K11's partial runs
+        (notes in `session.json`). Needs one line per session (content, direction of motion)
   - L7b, K11 recordings: walked line and a car traced on the PPI; NEES/NIS sane
   - L7b: decide `stop_if_slow` for crossing walkers in TDM (G7 10)
   - L7b: set `TRACK_STD_THETA_MIN_DEG` by NIS once psi0 is set (uncalibrated sessions
@@ -200,7 +205,7 @@ reference sessions (spur test, L1 check) are on the laptop and the desktop.
 
 ## Part H - PA + LNA + BPF (deferred purchases)
 
-Part G worked without any, so buy only if real range limit shows up, and
+Part G worked without any so buy only if real range limit shows up and
 only into dummy load, cage, or with amateur licence. LNA likely pays off before PA (NF buys SNR
 linearly, TX power buys range^(1/4)).
 
@@ -209,13 +214,3 @@ linearly, TX power buys range^(1/4)).
 - [ ] PA last: FPV 2W class, 100% duty (FMCW!) -> heatsink + fan; bias sequencing
       via Zynq GPIO (Vg before Vd, never enable without load) per the block diagram.
 - [ ] TX harmonic LPF (11.6 GHz) before the antenna once the PA is in.
-
----
-
-## TODO - markdown cleanup
-
-Too many markdown files. Fold or delete, git history keeps everything. Update
-`CLAUDE.md` project map in same change.
-
-- [ ] `scripts/antenna_design/eps_r_sweep.md`: generated. Let `sweep_eps_r.py` print
-      table, keep only PNG.

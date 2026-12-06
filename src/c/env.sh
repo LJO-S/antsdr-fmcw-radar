@@ -1,1 +1,0 @@
-source ../../firmware/env.sh

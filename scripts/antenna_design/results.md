@@ -2,16 +2,16 @@
 
 ## Phase 6 K8
 
-The calibration curve is the eps_r 4.4 geometry below, fixed, simulated on eps_r 4.2-4.6:
-`eps_r_sweep.md` (from `sweep_eps_r.py`). JLCPCB's 2-layer "1.6 mm" is a 1.5 mm core plus
-copper, so every design here uses h 1.5 mm. The h 1.6 mm redesigns for eps_r 4.2 / 4.4 / 4.6
-were cut 2026-10-26 (stale): their L and inset stay in `Simple_Patch_Antenna.py` `TUNED`,
-the full output in git history.
+Calibration curve = eps_r 4.4 geometry below, fixed, simulated on eps_r 4.2-4.6:
+`sweep_eps_r.py` (prints table). JLCPCB 2-layer "1.6 mm" is 1.5 mm core plus
+copper so every design here uses h 1.5 mm. h 1.6 mm redesigns for eps_r 4.2 / 4.4 / 4.6
+cut 2026-10-26 (stale): L and inset stay in `Simple_Patch_Antenna.py` `TUNED`,
+full output in git history.
 
 #### eps_R = 4.4, h = 1.5 mm - the K8 board, and the K9 witness patch (2026-10-05)
 
-Re-tuned from the h 1.6 mm design (L 11.808 -> 11.842 mm, inset 3.69 -> 3.70 mm; the
-thinner board alone moved it +15 MHz). Two iterations, next hint +0.002 mm.
+Re-tuned from h 1.6 mm design (L 11.808 -> 11.842 mm, inset 3.69 -> 3.70 mm. Thinner
+board alone moved it +15 MHz). Two iterations, next hint +0.002 mm.
 
 ==== KiCad summary, eps_r 4.40 (geometry for eps_r 4.40) ====
 Stackup   FR4, eps_r 4.40, tan d 0.020, dielectric h 1.500 mm. Sim copper has zero thickness and no solder mask: open the mask over all F.Cu.
@@ -38,15 +38,15 @@ Simulated S11 min -33.4 dB at 5.801 GHz; -10 dB band 5.692-5.914 GHz; worst over
 
 Same geometry, re-run 2026-10-05 (`--refine 1.5`, the sweep's mesh). No new tuning:
 
-- S11 is now at the board edge, where the VNA sees it, instead of at the feed point.
-  The 52.9 Ohm line transforms the match: on the original mesh the null went from -58 dB
+- S11 now at board edge where VNA sees it, not feed point.
+  52.9 Ohm line transforms match: on original mesh null went from -58 dB
   at 5.801 GHz to -34 dB at 5.789 GHz.
 - Mesh convergence: the null sits at 5.789 / 5.801 / 5.804 GHz at refine 1 / 1.5 / 2, so
-  the original mesh was ~15 MHz low, and it happened to cancel the edge shift. The 53 Ohm
-  line does not move with the mesh: it is real (dispersion at 5.8 GHz; the quasi-static
-  formula gives 50.2 Ohm), not a mesh artifact.
-- Efficiency (radiated / accepted) and gain are printed. 59 % matches a Q estimate from
-  the bandwidth: Q_t ~ 1/(0.038 sqrt 2) = 18.6, Q_d = 1/tan d = 50, so Q_rad ~ 30 and
+  original mesh was ~15 MHz low and happened to cancel edge shift. 53 Ohm
+  line does not move with mesh: real (dispersion at 5.8 GHz. Quasi-static
+  formula gives 50.2 Ohm) not mesh artifact.
+- Efficiency (radiated / accepted) and gain printed. 59 % matches Q estimate from
+  bandwidth: Q_t ~ 1/(0.038 sqrt 2) = 18.6, Q_d = 1/tan d = 50, so Q_rad ~ 30 and
   eta = Q_t/Q_rad ~ 62 %. FR4 costs ~2.3 dB of gain per patch.
 
 #### Line pair, predicted (2026-10-09)
@@ -60,21 +60,21 @@ Same geometry, re-run 2026-10-05 (`--refine 1.5`, the sweep's mesh). No new tuni
 | 4.6 | 930.1 | 3.639 | 27.09 | 0.0193 |
 
 - eps_r = 4.4 + (eps_eff - 3.489) / 0.749. `k8_analyze.py` does this lookup.
-- Loss above is dielectric only. Smooth copper adds 0.6 dB/m (sim); real 1 oz HASL is
-  estimated at 1.1-2.0 dB/m, so expect ~0.020-0.021 dB/mm measured.
-- Copper thickness: unresolved. A 35 um strip moves eps_eff +0.001 in the sim, -0.012 by
-  the Bahl-Garg formula. Either way <= ~0.02 in eps_r.
+- Loss above dielectric only. Smooth copper adds 0.6 dB/m (sim). Real 1 oz HASL
+  est. 1.1-2.0 dB/m so expect ~0.020-0.021 dB/mm measured.
+- Copper thickness unresolved. 35 um strip moves eps_eff +0.001 in sim, -0.012 by
+  Bahl-Garg formula. Either way <= ~0.02 in eps_r.
 - End to end on the simulated eps_r 4.4 pair: `k8_analyze.py` returns eps_r 4.400 (table),
   4.420 (Kirschning-Jansen cross-check), tan d 0.019 (true 0.020).
 
 #### SMA launch (2026-10-09, `sma_launch_sim.py`)
 
-A model of the Molex edge SMA, against the ideal edge port of every table above:
+Model of Molex edge SMA vs ideal edge port of every table above:
 
-- Patch: the S11 minimum reads ~25 MHz high (+18..+31, mesh-limited), the same over eps_r
-  4.2-4.6, so the patch reads ~0.04 eps_r low. `k8_analyze.py` prints the corrected value
-  (f_min - 25 MHz, +-10 MHz) next to the raw one; the tables are unchanged.
-- Line pair: the launches cancel (eps_r 4.402 vs 4.400). The lines are the better eps_r.
+- Patch: S11 minimum reads ~25 MHz high (+18..+31, mesh-limited) same over eps_r
+  4.2-4.6 so patch reads ~0.04 eps_r low. `k8_analyze.py` prints corrected value
+  (f_min - 25 MHz, +-10 MHz) next to raw. Tables unchanged.
+- Line pair: launches cancel (eps_r 4.402 vs 4.400). Lines are better eps_r.
 - Launch S11 ~-33 dB in band, ~0.14 dB loss each.
 
 ## Measured (2026-10-22, LiteVNA-64)
@@ -95,61 +95,61 @@ SOL + thru + isolation, NanoVNA-Saver. Raw `.s1p/.s2p` kept locally, not in the 
 | tan d | 0.02 (assumed) | 0.018-0.019 |
 | Line S11 in band (launch) | ~-33 dB (sim) | **-6 to -8 dB** |
 
-- **The line pair is solid.** Flipped lines repeat S21 within +-2 deg and 0.06 dB, S22 = S11,
-  and the full 2-port (measured S22) gives the same eps_eff, 3.83. Both the phase and the
-  group delay say the long line is slower than predicted, so it is not a phase offset.
-- **The launch is far worse than simulated**: |a22| up to 0.4 (sim -33 dB). It moved the patch
-  dip +141 MHz and made it shallow and wide; the 25 MHz SMA correction does not cover it. The
-  launch comes out of the line pair (`k8_analyze.py`, launch removal). After removal the dip
-  looks like the sim. Max |S11| reaches +2 dB off resonance: mostly LiteVNA port 2 (below).
+- **Line pair is solid.** Flipped lines repeat S21 within +-2 deg and 0.06 dB, S22 = S11,
+  full 2-port (measured S22) gives same eps_eff, 3.83. Phase and
+  group delay both say long line slower than predicted so not phase offset.
+- **Launch far worse than simulated**: |a22| up to 0.4 (sim -33 dB). Moved patch
+  dip +141 MHz and made it shallow and wide. 25 MHz SMA correction does not cover it.
+  Launch comes out of line pair (`k8_analyze.py`, launch removal). After removal dip
+  looks like sim. Max |S11| reaches +2 dB off resonance: mostly LiteVNA port 2 (below).
 - **TDR** (each line from both ends, far end on the cal-kit load; the patch board; 50 kHz-6.3 GHz, 3201
-  points, low-pass step from the `.s1p` with a Hann window): the lines are **45.5 Ohm** along
-  their whole length (47.9 predicted at eps_r 4.85, h 1.5). The 45 Ohm "dip" first read as
-  ~0.28 pF of solder at the launch was the short line itself: retracted. The four near
-  launches overlap within 0.4 Ohm and 2 ps, so the two boards' launches match, as the line
-  method needs. The launch mismatch only shows at high frequency, which the Hann-weighted
+  points, low-pass step from the `.s1p` with a Hann window): lines are **45.5 Ohm** along
+  whole length (47.9 predicted at eps_r 4.85, h 1.5). 45 Ohm "dip" first read as
+  ~0.28 pF of solder at launch was short line itself: retracted. Four near
+  launches overlap within 0.4 Ohm and 2 ps so two boards' launches match, as line
+  method needs. Launch mismatch only shows at high frequency which Hann-weighted
   TDR (mostly < 3 GHz) cannot resolve: line S11 rises from -25 dB at 1 GHz to -6 dB at
   5.8 GHz (cause open, next bullet). Edge timing, long minus short, gives eps_eff 3.82 +- 0.08 (1-3 GHz):
-  the line is slow without port 2 or the eigenvalue method. NanoVNA-Saver's TDR plot
+  line slow without port 2 or eigenvalue method. NanoVNA-Saver's TDR plot
   smooths too much for features this short.
-- **The bad launch is unexplained.** It measures like a launch without ground vias
+- **Bad launch unexplained.** Measures like launch without ground vias
   (`sma_launch_sim.py --kind pair --length 25 --eps-r 4.85 --omit vias` matches 5.0-5.7 GHz;
-  the top pads become a quarter-wave stub at 5.75 GHz), but the boards have the
-  footprint's two plated holes per SMA (checked 2026-10-24). With them the sim gives -30
-  to -40 dB. Cause open; K9 kept the footprint.
-- **LiteVNA port 2 is not corrected** (1.5-port): its match, seen through the port-2 cable,
-  puts a ~0.3 GHz ripple on the two-port S11 (0.1-0.15 off the load-terminated S11) and on
-  S21 (+-0.5 dB). With the load-terminated S11 swapped in: line eps_eff 3.81-3.83, patch
-  5.679-5.690 GHz (4.59-4.61), max |S11| after removal +0.6-0.8 dB. The results stand. Clean
-  two-port data without port 2: far end on the cal-kit load, open and short, solved for S11,
-  S22, S21^2 like a SOL calibration.
-- **eps_r: 4.61 from the patch, 4.85 from the lines** - a 0.24 gap, over the 0.1 target.
-  Each reading holds on its own. Ruled out:
-  - anisotropy: `--eps-xy` moves patch and line by the same 12-13 % of their isotropic
-    slopes, so no tensor fits both (fit to the patch, the line reads 3.645);
+  top pads become quarter-wave stub at 5.75 GHz) but boards have
+  footprint's two plated holes per SMA (checked 2026-10-24). With them sim gives -30
+  to -40 dB. Cause open. K9 kept footprint.
+- **LiteVNA port 2 not corrected** (1.5-port): its match seen through port-2 cable
+  puts ~0.3 GHz ripple on two-port S11 (0.1-0.15 off load-terminated S11) and on
+  S21 (+-0.5 dB). With load-terminated S11 swapped in: line eps_eff 3.81-3.83, patch
+  5.679-5.690 GHz (4.59-4.61), max |S11| after removal +0.6-0.8 dB. Results stand. Clean
+  two-port data without port 2: far end on cal-kit load, open and short, solved for S11,
+  S22, S21^2 like SOL calibration.
+- **eps_r: 4.61 from the patch, 4.85 from the lines** - 0.24 gap over 0.1 target.
+  Each reading holds alone. Ruled out:
+  - anisotropy: `--eps-xy` moves patch and line by same 12-13 % of isotropic
+    slopes so no tensor fits both (fit to patch, line reads 3.645);
   - launches (TDR), port 2, fab geometry (calipers: as drawn, cores ~1.49 line pair /
     ~1.54 mm patch);
-  - the patch's launch removal (2026-10-24): a different patch launch (+-0.3 pF, +-0.6
-    nH, reflections x0-x1.5) gives 4.37-4.65, never 4.85. The patch sim matches Balanis
+  - patch launch removal (2026-10-24): different patch launch (+-0.3 pF, +-0.6
+    nH, reflections x0-x1.5) gives 4.37-4.65, never 4.85. Patch sim matches Balanis
     within 0.3 %.
 
-  The TDR "same laminate" argument is retracted (the patch feed is too short to read).
-  Two fits remain: (a) **something of eps_r ~1.7 touching the lines** makes a 4.6 board
-  read eps_eff 3.83 (q 0.73), Z0 and TDR included; a ~2 mm gap would mostly remove it.
+  TDR "same laminate" argument retracted (patch feed too short to read).
+  Two fits remain: (a) **something of eps_r ~1.7 touching lines** makes 4.6 board
+  read eps_eff 3.83 (q 0.73), Z0 and TDR included. ~2 mm gap would mostly remove it.
   (b) **two laminate panels** (cores 1.49 / 1.54 mm).
-- **For K9**: eps_r **4.6** (decided 2026-10-23). Right under (a); under (b) the witness
-  patch measures the new panel and fc trims +-0.08 eps_r.
-- **Settled by K9 (2026-11-09): (b).** The K9 batch is thin like the lines and reads ~4.8;
-  (a) predicted 4.6. The lines were right, the K8 patch board was the odd panel (K9 "Measured").
+- **For K9**: eps_r **4.6** (decided 2026-10-23). Right under (a). Under (b) witness
+  patch measures new panel and fc trims +-0.08 eps_r.
+- **Settled by K9 (2026-11-09): (b).** K9 batch thin like lines and reads ~4.8.
+  (a) predicted 4.6. Lines right, K8 patch board was odd panel (K9 "Measured").
 
 ## Phase 6 K9
 
 #### Re-tune at eps_r 4.6 (2026-10-23, the K8 patch)
 
-The board to fabricate. h 1.5, tan d 0.02, PEC copper; same topology, feed, W and
-connector width as the baseline below. L by the Balanis length shift, lc by the connector's
-lambda_g ratio less 0.1 mm (the tilt trend of the 4.73 / 4.85 runs), transformer
-re-synthesized. No trim needed. A lossless check of the same scaling at 4.73 put the
+Board to fabricate. h 1.5, tan d 0.02, PEC copper. Same topology, feed, W and
+connector width as baseline below. L by Balanis length shift, lc by connector
+lambda_g ratio less 0.1 mm (tilt trend of 4.73 / 4.85 runs), transformer
+re-synthesized. No trim needed. Lossless check of same scaling at 4.73 put
 broadside mode at 5.801 GHz.
 
 ```
@@ -170,15 +170,15 @@ L 11.531 x W 15.728 mm, connectors 0.6 x 12.45 mm, pitch 23.981 mm, transformer 
 | coupling S21 | | -24.3 dB | |
 | A-B phase vs pi sin(az) | | 4.6 deg rms, +-95.9 at +-30 deg | |
 
-- Same behaviour as the 4.4 baseline; gain 0.3 dB lower (shorter pitch, 0.46 lambda0).
-- If the board is really 4.85 (the K8 lines), this design loses 1.8 dB of gain, S11 rises to
-  -11.8 dB and the beam tilts +5 deg. The reverse error is milder: a 4.85 design (L 11.216,
+- Same behaviour as 4.4 baseline. Gain 0.3 dB lower (shorter pitch, 0.46 lambda0).
+- If board really 4.85 (K8 lines) design loses 1.8 dB gain, S11 rises to
+  -11.8 dB and beam tilts +5 deg. Reverse error milder: a 4.85 design (L 11.216,
   lc 12.05, tw 4.322, tl 6.431; S11 -20.3 dB, 10.6 dBi at refine 1.5) on 4.61 kept -17.7 dB
   and 10.6 dBi, tilt -5 deg.
 
 #### Measured (2026-11-09, LiteVNA-64, before the turntable)
 
-Both boards. 5.0-6.3 GHz, 401 points (K8's grid), SOL at the cable end, NanoVNA-Saver. Raw
+Both boards. 5.0-6.3 GHz, 401 points (K8's grid), SOL at cable end, NanoVNA-Saver. Raw
 files in `local/k9_bench/` (git-ignored). A = J1 (outer column), B = J2 (next to the witness).
 
 | Quantity | Predicted | Measured |
@@ -191,23 +191,23 @@ files in `local/k9_bench/` (git-ignored). A = J1 (outer column), B = J2 (next to
 | Coupling A-B, worst 5.75-5.85 GHz | -24.3 dB | **-25.8 dB** (mean -28.8) |
 | Coupling TX col A -> RX col, 80 cm side by side, indoors (2026-11-21) | | -51 dB mean, -45 worst in 5.75-5.85 GHz; witnesses open or loaded: same within 0.3 dB |
 
-- **The batch is ~0.2 above the design.** Thickness and eps_r match the K8 lines. The witness
-  curves overlap K8's away from resonance (same launch, solder repeatable); only the
+- **Batch ~0.2 above design.** Thickness and eps_r match K8 lines. Witness
+  curves overlap K8's away from resonance (same launch, solder repeatable). Only
   resonance moved.
-- **S11 cannot set fc.** The three columns are alike. The sharp null is the launch
-  reflection cancelling the column's: with K8's launch removed the curves match neither sim
-  (4.6 design on 4.6 or on 4.85), so that launch model does not fit a column. The worst
+- **S11 cannot set fc.** Three columns alike. Sharp null = launch
+  reflection cancelling column's. With K8's launch removed curves match neither sim
+  (4.6 design on 4.6 or on 4.85) so that launch model does not fit a column. Worst
   in-band match costs ~1 dB.
-- **Expected at 5.8 GHz** (the 4.85 column of the table above): 1.5-1.8 dB less gain, tilt
-  ~5 deg. The elevation cut (`k9_turntable.md` 8) measures it; fc and the mount tilt follow.
-- Coupling is S21 over a thru (cables + barrel), not 2-port calibrated: +-0.5 dB of port-match
+- **Expected at 5.8 GHz** (4.85 column of table above): 1.5-1.8 dB less gain, tilt
+  ~5 deg. Elevation cut (`k9_turntable.md` 8) measures it. fc and mount tilt follow.
+- Coupling is S21 over thru (cables + barrel) not 2-port calibrated: +-0.5 dB port-match
   ripple.
-- TX -> RX board coupling is room-dominated (echoes 5-40 ns after the first arrival, nearly as
-  strong): -51 dB is an upper bound for open air. Port to port, with cables and switch, ~-60 dB:
+- TX -> RX board coupling room-dominated (echoes 5-40 ns after first arrival, nearly as
+  strong): -51 dB is upper bound for open air. Port to port, with cables and switch, ~-60 dB:
   16-20 dB under the E200's internal leak (`.claude/rules/sdr.md`, "Noise floor").
 
-Below: the 4.4 design, all at eps_r 4.4, h 1.5 mm, tan d 0.02, PEC copper.
-Far-field numbers corrected for a phase-centre units bug (fixed in `column_sim.py`).
+Below: 4.4 design, all at eps_r 4.4, h 1.5 mm, tan d 0.02, PEC copper.
+Far-field numbers corrected for phase-centre units bug (fixed in `column_sim.py`).
 
 #### 1x8 column baseline (2026-10-09, refine 1.5)
 
@@ -232,17 +232,17 @@ Columns at y = +-12.95 mm (25.9 mm apart), translated copies, A driven, B 50 Ohm
 
 #### Taylor -20 dB taper (learning variant, not for the first board)
 
-- **What**: the centre patches fed harder than the ends (patch width W sets each one's
-  share), so the elevation sidelobes drop from -13 to -20 dB for a slightly wider beam.
-- **Why not now**: it only shapes elevation; angle (K10) is azimuth. The elevation
-  sidelobes hit the ground within ~4 m (1.5 m height), inside the 15 m close-in mask; the
-  main beam's ground clutter from ~13 m is MTI's job. It costs 0.6 dB of gain, worse S11
+- **What**: centre patches fed harder than ends (patch width W sets each one's
+  share) so elevation sidelobes drop from -13 to -20 dB for slightly wider beam.
+- **Why not now**: only shapes elevation. Angle (K10) is azimuth. Elevation
+  sidelobes hit ground within ~4 m (1.5 m height) inside 15 m close-in mask. Main
+  beam ground clutter from ~13 m is MTI's job. Costs 0.6 dB gain, worse S11
   and 23 dimensions instead of 3, tuned at eps_r 4.4 only. Worth it if field data shows
-  returns from above or below the beam past the mask.
+  returns from above or below beam past mask.
 - **Sim** (eps_r 4.4, `b5_p6`, refine 1.5): -19.4 / -22.4 dB, 10.4 dBi, worst S11 -11.4 dB
   (no transformer yet). W moves each patch's resonance and phase, so L and each connector
   length are set from the per-patch probes (`--probes`); one shared connector length gave
-  an 11 deg phase step and -13 dB. The edge port and feed line radiate at -22..-28 dB re
-  the beam (1-3 dB of sidelobe), a real SMA maybe more. Geometry: `--W-list 7.09,8.22,11.56,14.72,15.73,14.17,11.32,9.49
+  an 11 deg phase step and -13 dB. Edge port and feed line radiate at -22..-28 dB re
+  beam (1-3 dB of sidelobe), real SMA maybe more. Geometry: `--W-list 7.09,8.22,11.56,14.72,15.73,14.17,11.32,9.49
 --L-list 12.319,12.215,11.987,11.838,11.800,11.861,12.001,12.116
 --lc-list 13.913,13.600,13.214,12.941,12.992,13.372,13.527 --tl 0`.
