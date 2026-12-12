@@ -2,7 +2,7 @@
 
 FMCW radar at **5.8 GHz**, built on an ANTSDR E200 (Zynq + AD9361).
 Recordings in `data/sessions/` (git-ignored) hold all E200 IQ data, replayable without a
-board. Repo freezes after Phases 6/7 (tag `e200-final`, write-up base, TODO "Freeze + split").
+board. Repo frozen after Phase 7 at tag `e200-final` (write-up base).
 
 1. **Python radar** - reusable `common` DSP/GUI core, `offline` simulation, `online` (live SDR) path.
 2. **PL fabric offload** on the E200 - custom HDL in forked firmware stack moving chirp

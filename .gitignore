@@ -2,7 +2,7 @@
 **.pyc
 **.jou
 **.log
-data/sessions/
+data/sessions
 scripts/antenna_design/sweep/*.png
 # simulation output stays on the sim PC (regenerate with the scripts)
 scripts/antenna_design/line_pair_sim/
