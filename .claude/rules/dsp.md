@@ -123,6 +123,9 @@ CFAR cell with clutter. `CHIRP_REPS` owns detection and resolution; `subbin_refi
    exactly at Doppler bin 0; real clutter has spectral width. Upgrade path: 2-pulse canceller
    (`x[k] - x[k-1]`), then an exponential-average clutter map. The Part G field test needed
    no change.
+   MTI off hides slow movers: zero-Doppler clutter falls in the CA-CFAR training ring
+   (+-9 Doppler bins) and raised the noise estimate ~13 dB over a runner at 3-5 m/s
+   (`20261121-132257`; same IQ with MTI on: detected).
    **The notch width is fixed in BINS, which is why `CHIRP_REPS` is the lever.** At 32 reps a
    1.5 m/s target sits 0.19 bins from DC and loses ~9–10 dB of itself to the mean subtraction;
    at 256 reps it is 1.5 bins out and loses ~0.2 dB. Longer CPIs are cheap — 25.6 ms at 256

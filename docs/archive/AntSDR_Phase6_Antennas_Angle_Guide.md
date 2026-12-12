@@ -1,65 +1,51 @@
 # AntSDR E200 - Phase 6: RF bench, patch antennas, 2T1R angle (Part K)
 
-Follows Phase 5 (archived). Assumes Parts A-G and I done. Fabric chirp NCO,
-dechirp and /8 decimation proven in digital loopback (MAGIC FMC4, up to ~30
-fps). Part G passed in software mode with COTS antennas (sector + grid, ~1.5 m
-apart, all defaults). Fabric path has not yet seen real RF.
+Follows Phase 5 (archived). Assumes Parts A-G and I done. Fabric chirp NCO, dechirp and
+/8 decimation proven in digital loopback (MAGIC FMC4, up to ~30 fps). Part G passed in
+software mode with COTS antennas (sector + grid, ~1.5 m apart, defaults). Fabric /8 + TDM
+since on real RF: cable (K7) and on air (K11 partial runs, 2026-11-19/21), delay 61 both.
 
-Same contract as before: guide specifies, you write code. Register map,
-sequencing rules and conventions in `CLAUDE.md` and `.claude/rules/`. Guide only states what
-is new.
+**Phase closed.** K6 and K11 field work and K9 turntable (9.5) not run.
+E200-specific sections (7, 9.6, 10.2, App. B) stay as reference.
 
-Rewritten 2026-09-28. Angle now from two switched TX antennas (2T1R) not two
-receivers, and phase gained RF bench lane (VNA, soldering). Section 1.2 says
-why. K0 (2R2T boot check) done, results in Appendix B.
+Guide specifies, you write code. Register map, sequencing rules and conventions in
+`CLAUDE.md` and `.claude/rules/`. Guide states only what is new.
 
-Tracking moved to own guide: K3 and tracker half of K11 are
-Part L, `docs/AntSDR_Phase7_Tracking_Guide.md`. Section numbers kept.
-Sections 4 and 13.3 are stubs.
+Angle from two switched TX antennas (2T1R) not two receivers (1.2). K0 (2R2T boot check)
+results in Appendix B. Tracking (K3, tracker half of K11) = Part L,
+`docs/AntSDR_Phase7_Tracking_Guide.md`. Section numbers kept, 4 and 13.3 are stubs.
 
 ## 1. What and why
 
-Phase where project turns from software and FPGA work into RF
-engineering: VNA, soldering, RF component chosen and measured, antennas
-designed and characterized. Software lane (host profile, recorder) ran first
-bc it needed nothing new.
+Project turns from software and FPGA work into RF engineering: VNA, soldering, RF
+component chosen and measured, antennas designed and characterized.
 
 | Work | Payoff | Gated by |
 |---|---|---|
 | Host profile, recorder (K1, K2) | Known host limits, replayable field data | Nothing |
-| Field day 1 (K6) | Fabric mode on real RF, first IQ recordings | K2, weather |
+| Field day 1 (K6) | Not run | - |
 | RF bench (K4, K5) | VNA, S-parameters, soldering: the tools every later step uses | A VNA and a soldering kit |
 | TX switch (K7) | An RF component chosen, measured and integrated; the 2T1R hardware | K4, K5 |
 | Patch antennas (K8, K9) | Antenna design, simulation and measurement; a compact rig | K4, K5, PCB lead time |
-| Angle and field day 2 (K10, K11) | Targets on a map | K7, K9 |
-| Fabric FFT/CFAR | Latency, detections-only link | Decision gate (Section 11) |
+| Angle (K10) | Targets on a map | K7, K9 |
+| Field day 2 (K11) | Partial runs only | - |
 
 ```
 software lane:  K1 profile -> K2 recorder   (tracker: Phase 7)
-                                  \-> K6 field day 1 (COTS antennas)
 RF lane:        K4 VNA on owned gear -> K5 soldering + J30 header -> K7 TX switch
                                                      \-> K8 single patch -> K9 columns
-then:           K10 angle on host -> K11 field day 2
-gate:           Section 11, fabric FFT/CFAR
+then:           K10 angle on host
 ```
 
-Order kit (K4, K5) while K1-K2 run: shipping takes weeks. Order patch PCBs
-(K8) once simulation done and do K7 while they ship. Each lane opens
-with its reading in Section 13.
-
-Why fabric FFT goes last: ~30 fps falls as detections rise so host
-bottleneck sits after FFT (CFAR/NMS/sub-bin/pairing or GUI scatter). 128 x 707
-FFT is few ms in numpy. Moving FFT into fabric alone would not raise
-frame rate.
+Each lane opens with its reading in Section 13.
 
 ### 1.1 How angle works here: 2T1R time-division MIMO
 
 One receiver, two TX antennas lambda/2 apart, RF switch after TX1 alternating
 between them every chirp: chirp A leaves antenna A, chirp B antenna B.
 For target at angle theta B echoes carry extra phase `pi sin(theta)`
-relative to A echoes. Two TX positions and one RX form two-element *virtual
-array*: same phase measurement as 1T2R radar with two receivers. This is
-time-division MIMO, scheme TI's mmWave radars use.
+relative to A echoes. Two TX positions and one RX form two-element *virtual array*: same
+phase measurement as 1T2R radar. Time-division MIMO, as in TI's mmWave radars.
 
 What it costs:
 
@@ -75,8 +61,7 @@ What it costs:
 
 ### 1.2 Why not two receivers (2R2T)
 
-K0 proved 2R2T boots and fabric is transparent to it, but E200 connects
-AD9361 over CMOS interface (1.8 V bank, `CMOS_OR_LVDS_N 1`): at most 61.44 MHz
+K0: 2R2T boots and fabric is transparent, but E200 connects AD9361 over CMOS interface (1.8 V bank, `CMOS_OR_LVDS_N 1`): at most 61.44 MHz
 data clock shared by both RX channels. So 2R2T caps FS at **30.72 MSPS**:
 ~25 MHz chirp and ~6 m range bins instead of 3 m. LVDS needs 2.5 V bank - a
 board change. Sources in Appendix B.
@@ -89,8 +74,7 @@ board change. Sources in Appendix B.
 | Host | simultaneous channels, no motion term | Doppler correction, v_max halves |
 | RF content | little: mostly FPGA | an RF component end to end |
 
-2T1R wins on resolution and RF content, which is what phase is for. 2R2T
-stays documented as fallback.
+2T1R wins on resolution and RF content. 2R2T stays as fallback.
 
 ### 1.3 The link-budget consequence of patches
 
@@ -99,8 +83,9 @@ lower-gain TX antenna or switch insertion loss just takes more TX port power
 until port runs out. Limit: with +5 to +6.5 dBm at the port (6.5 typ), 3.0 dB of
 switch (HMC849A module, measured in K7; 2.0 predicted) and 1.9 dB of cable (2 m HF240,
 measured in K4), the TX antenna needs 12.4-13.9 dBi to reach the cap. A column in the TX
-pair has ~10.3 dBi (sim), so **patch rig runs at full TX power and lands 2-3.5 dB under
-cap**: 0.82-0.89 of range, on top of table below. Shorter TX cable buys it
+pair has ~10.3 dBi in sim, ~8.5-8.8 expected on the K9 batch (eps_r ~4.8), so **patch
+rig runs at full TX power and lands 3.6-5.4 dB under cap** (EIRP 8.6-10.4 dBm):
+0.73-0.81 of range, on top of table below. Shorter TX cable buys it
 back dB for dB. Only one TX antenna radiates at a time so cap applies per antenna.
 **RX gain is the cost**: range goes as `G_rx^(1/4)`.
 
@@ -111,7 +96,7 @@ back dB for dB. Only one TX antenna radiates at a time so cap applies per antenn
 | 1x8 column, FR4, 10.8 dBi (sim, eps_r 4.6) | -19 dB | 0.33 |
 | 1x8 column, K9 batch (eps_r ~4.8), ~9.1 dBi (expected) | -21 dB | 0.30 |
 
-So roughly third of grid's range (~0.28 with EIRP shortfall above): person at
+So roughly third of grid's range (~0.23 with EIRP shortfall above): person at
 couple of hundred metres, cars further. K6 step 6 tests this before patches exist.
 `G_rx^(1/4)` only holds below two-ray crossover (~350 m for person at
 1.5 m antenna height). Beyond it antenna height helps more than RX gain. Beams
@@ -122,30 +107,27 @@ enters and MTI matters more than in Part G.
 
 ## 2. K1 - profile the host (no board)
 
-Measured: up to ~30 CPIs/s at /8, falling with detection count. Limits
-elsewhere far above: CPI is 12.8 ms (up to ~78 CPIs/s back to back) and
-365 kB per CPI over ~118 MB/s is ~320 CPIs/s.
+Measured (`offline/profile_cpi.py`, fabric /8, sawtooth): `process_cpi` ~25 ms (CFAR
+19); `apply_if` ~2.5 ms per fake target (7 ms at K 0, 131 at K 50): ~30 CPIs/s at K 0,
+6 at K 50. Triangle + MTI doubles both. GUI ~5 ms at 20 detections. Other limits far above:
+CPI 12.8 ms (~78 CPIs/s back to back), 365 kB per CPI over ~118 MB/s = ~320 CPIs/s.
 
 - Bench script: synthesize IF block with K beat tones plus noise (reuse
   `TargetSim.apply_if`) for K = 0, 5, 20, 50. Time each stage of `process_cpi`
   with `perf_counter`, median over ~50 runs: range FFT, Doppler FFT, close-in mask,
   CFAR, NMS, sub-bin refine, pairing, target-dict building.
-- In app time GUI slot too (`setImage` + scatter `setData`). DEBUG log
-  line per CPI is enough.
-- Stages that grow with K are suspects. Per-detection Python loops get
-  vectorized. Scatter redraw can be throttled like spectrogram.
+- In app time GUI slot too (`setImage` + scatter `setData`). DEBUG log line per CPI.
+- Stages that grow with K are suspects. Vectorize per-detection Python loops, throttle
+  scatter redraw like spectrogram.
 
-Done when you know which stage grows with detections and it is fixed or
-knowingly accepted. Write ms-per-stage table into `TODO.md`: K3 and K10 add
-per-CPI work on top.
+Done when you know which stage grows with detections and it is fixed or accepted.
 
 ---
 
 ## 3. K2 - recorder and replay (no board)
 
-Part G produced video only so nothing replayable. From now on every
-field day records IQ. Recordings drive tracker (Phase 7) and angle work (K10)
-at desk against real clutter.
+Part G produced video only. Every field day records IQ. Recordings drive tracker
+(Phase 7) and angle work (K10) at desk against real clutter.
 
 **Format**, one directory per session:
 
@@ -164,10 +146,9 @@ at desk against real clutter.
 int16 block from `sdr.py` (return raw view and normalize after) not
 normalized complex64.
 
-**Ownership**: worker-owned per app invariants. GUI checkbox sends
-`record_changed(bool)` like MTI. Worker opens and closes sessions between
-CPIs. RE-CONFIGURE closes session and opens new one bc one session has one
-config.
+**Ownership**: worker-owned. GUI checkbox sends `record_changed(bool)` like MTI. Worker
+opens and closes sessions between CPIs. RE-CONFIGURE closes session and opens new one bc
+one session has one config.
 
 **Disk**: /8 is ~11 MB/s at 30 fps (~0.65 GB/min). Software mode similar
 (bigger blocks, fewer per second). Size field laptop disk for it.
@@ -186,7 +167,7 @@ random) replays to identical per-CPI detection list stored in
 
 ## 4. K3 - tracker in range and velocity: moved to Phase 7
 
-Now Part L, steps L1-L4, in `docs/AntSDR_Phase7_Tracking_Guide.md` (2026-11-05).
+Now Part L, L1-L4, in `docs/AntSDR_Phase7_Tracking_Guide.md`.
 
 ---
 
@@ -194,14 +175,13 @@ Now Part L, steps L1-L4, in `docs/AntSDR_Phase7_Tracking_Guide.md` (2026-11-05).
 
 Read first: 13.1.
 
-VNA is the instrument an RF engineer uses most and every later step uses it.
 Start on gear you own, where datasheets give something to check against.
 
 ### 5.1 Kit
 
 - A VNA covering >= 6 GHz (LiteVNA-64 class; a NanoVNA-H4 stops at 1.5 GHz), with
   its SMA calibration standards.
-- The soldering kit for K5 (Appendix A). Order both while K1-K2 run.
+- The soldering kit for K5 (Appendix A).
 
 ### 5.2 Measurements on owned gear
 
@@ -252,33 +232,30 @@ Done when every J30 GPIO pin is mapped and toggles 0 / 3.3 V.
 
 ---
 
-## 7. K6 - field day 1: fabric on real RF (board, weather)
+## 7. K6 - field day 1: COTS reference recordings (board, weather)
 
-Needs K2. COTS antennas only: known-good RF. Rule stands - never
-debug new RF and new HDL at once.
+**Not run.** Kept as reference.
 
-1. **COTS, software mode**, recording on: a static scene, then movers. Put corner
+COTS antennas only: grid SNR as reference. Fabric on air already proven (K11 partial runs,
+delay 61 as on cable), so steps 2-3 are done or dropped; numbering kept for cross-refs.
+
+1. **COTS, fabric /8**, recording on: a static scene, then movers. Put corner
    reflector at tape- or laser-measured range. Trihedral with 30 cm edges is
    ~12.7 m^2 (`4 pi a^4 / (3 lambda^2)`). Also end-to-end range-axis check
    Part F skipped. MTI off for this: reflector static and MTI removes it. Find it
    by A/B (reflector in, reflector out) on tripod >= 1 m up, clear of other metal.
-2. **Delay**: `dechirp_verify.py --no-loopback --sweep` (`SDR_LOOPBACK_EN = False`),
-   starting the sweep at 0. Expect 61 +-1: 1.5 m of air is ~5 ns, ~0.3 samples.
-3. **A/B**: `dechirp_verify.py --no-loopback --decimate 8`, software vs fabric /8.
-   Compare only static content (leakage, reflector, clutter). Movers differ
-   between the two phases.
+2. **Delay**: done, 61 on air as on cable (1.5 m of air is ~0.3 samples).
+3. **A/B** software vs fabric /8: dropped, fabric proven on air.
 4. **Fabric /8 in the app**, recording on: cars, people on foot, bikes, at several
    ranges, plus a quiet stretch.
 5. **Range walk**, fabric /8, recording on: person walks out along boresight until
    lost and back. `snr_db` vs range is real link budget: R^-4 slope, range at
    loss, and ground-bounce ripple (Phase 7 guide, Section 12).
 6. **Patch-budget preview**: VAT-15A+ between grid and RX1 then repeat 5 and few
-   cars. Pad takes 15 dB of SNR, like ~15 dBi RX antenna (RX column ~4 dB
-   below that). Tests 1.3's table and gives Phase 7 recordings at SNR field day 2
-   will have, before patch exists.
+   cars. Pad takes 15 dB of SNR, like ~15 dBi RX antenna (RX column ~4 dB below that).
+   Tests 1.3's table, gives Phase 7 recordings at patch-class SNR.
 
-Done when fabric /8 matches software mode on real RF and delay recorded.
-Then flip `FABRIC_DECHIRP_EN` default.
+Done when reflector range check, range walk and padded run are recorded.
 
 ---
 
@@ -290,10 +267,10 @@ Read first: 13.1 (the datasheet exercise), 13.4.
 
 - **AliExpress "RF switch module SPDT 6 GHz", HMC849A variant** (bought). Chip
   datasheet at 5.8 GHz: ~1.7 dB IL (2.5 max), ~40 dB isolation (35 min), 150 ns
-  switching (600 max), one control line (VIH 2.0 V), single 3-5 V supply, ESD class
-  1A (fragile). SMA ports and header fitted so wires with Dupont leads. Same
-  listing sells HMC8038 variant (less IL, more isolation) and **HMC349
-  variant (4 GHz max: wrong part)**. Buy two: clones vary.
+  switching (600 max), one control line (VIH 2.0 V), single 3-5 V supply, ESD class 1A
+  (fragile). SMA ports and header fitted, wire with Dupont leads. Same listing sells HMC8038
+  variant (less IL, more isolation) and **HMC349 variant (4 GHz max: wrong part)**. Buy
+  two: clones vary.
 - Measured in K7 (`hardware/bench_measurements.md`): IL 3 dB on both units (chip 1.7),
   isolation 40-45 dB, RFC S11 -8 to -10 dB, ~60 mA, polarity as the datasheet. Still open:
   chip marking.
@@ -301,8 +278,7 @@ Read first: 13.1 (the datasheet exercise), 13.4.
   IL at 6 GHz; +V on a feed-through pin).
 - Avoid parts that need two complementary control lines or a negative supply
   (PE42420, ADRF5020 and similar).
-- Supply: J30 pin 1 (3.3 V) if module accepts 3.3 V. Check supply current
-  first.
+- Supply: J30 pin 1 (3.3 V) if module accepts it. Check supply current first.
 
 ### 8.2 Characterize it on the VNA
 
@@ -316,31 +292,27 @@ Control pin tied to 3.3 V or GND through module jumper, one state at a time:
 Finite isolation means off antenna radiates too. Leak `e = 10^(-I/20)` at
 phase `a` (the same in both states) biases psi by `-2e cos(a) sin(psi)`: towards
 boresight at a = 0, away at 180, none at +-90. Worst over +-60 deg is 1.4 deg of
-angle at 30 dB, 0.43 deg at 40 dB, near +-36 deg (K10 exercise `--exp iso`,
-2026-10-29).
+angle at 30 dB, 0.43 deg at 40 dB, near +-36 deg (K10 exercise `--exp iso`).
 
 ### 8.3 HDL (MAGIC -> FMC5 = `0x464D4335`)
 
 - New CTRL **bit6 `tdm_en`**. Like `triangle_en` changes period structure
   so takes effect on COMMIT: write in pre-COMMIT CTRL word.
-- **A period is a pair of chirps.** Reuse the triangle machinery in
-  `chirp_generator`: with `tdm_en`, a period has two legs (leg 0 = A, leg 1 = B)
-  with the **same** slope. The leg tag still fires every chirp, so the decimator
-  restart is unchanged. Period tag - and with it DMA sync and CHIRP_COUNT
-  (5000/s, 2500/s with `triangle_en`) - fires once per period. So every capture starts on A chirp and
-  host relies on row 0 being A.
+- **A period is a pair of chirps.** Reuse triangle machinery in `chirp_generator`: with
+  `tdm_en` a period has two legs (leg 0 = A, leg 1 = B) with the **same** slope. Leg tag
+  still fires every chirp, so decimator restart is unchanged. Period tag - and DMA sync and
+  CHIRP_COUNT (5000/s, 2500/s with `triangle_en`) - fires once per period. Every capture
+  starts on A chirp, host relies on row 0 being A.
 - New output **`o_tx_sel`** = antenna of current chirp (0 = A, 1 = B),
   carried through DDS pipeline with sample. Held 0 while `tdm_en` = 0.
   `system_bd.tcl`: a `create_bd_port` plus `ad_connect`. `system_top.v`: take
   J30 pin chosen in K5 (say `GPIOB[0]`) out of PS `ad_iobuf` and drive from
-  `tx_sel`. Square wave at 1 / (2 x chirp) or slower has no timing concern:
-  false-path port.
+  `tx_sel`. Square wave at 1 / (2 x chirp) or slower: false-path port.
 - `tdm_en` with `triangle_en`: four legs per period, A-up, A-down, B-up, B-down.
   Down chirps stay on odd rows; `MAX_VELOCITY` drops to a quarter of sawtooth.
-- Timing: `tx_sel` flips at NCO leg boundary. RF chirp leaves AD9361
-  fraction of microsecond later. Mismatch lands in chirp-boundary
-  transient that already exists (~13 IF samples at /8). Add `TX_SEL_DELAY`
-  register only if 8.4 shows it matters.
+- Timing: `tx_sel` flips at NCO leg boundary, RF chirp leaves AD9361 a fraction of a
+  microsecond later. Mismatch lands in existing chirp-boundary transient (~13 IF samples
+  at /8). Add `TX_SEL_DELAY` register only if 8.4 shows it matters.
 - Python: `TDM_EN` config field (requires `FABRIC_DECHIRP_EN`). `register_image`
   sets bit6. `fabric_ctl.enable` passes bit6 in pre-COMMIT CTRL word. Capture
   holds `LEGS_PER_PERIOD x CHIRP_REPS` rows.
@@ -353,8 +325,8 @@ angle at 30 dB, 0.43 deg at 40 dB, near +-36 deg (K10 exercise `--exp iso`,
 `SDR_LOOPBACK_EN = False`, fabric /8, `TDM_EN`. TX1 -> switch common; port A (RF2,
 `tx_sel` 0 -> V_CTL low) -> RX1 **without a pad**; port B -> a 50 ohm termination. TX
 -30 dB with `SDR_TX_GAIN_MAX_DB` -20 for the session (~-30 dBm at RX1). 30 dB pad does
-not work here: E200's own TX1 -> RX1 leak (~40-44 dB) sits only ~9 dB under
-padded path and hides switch. Module VDD from J30 pin 1 (draws ~60 mA, too much
+not work: E200's own TX1 -> RX1 leak (~40-44 dB) sits only ~9 dB under padded path and
+hides switch. Module VDD from J30 pin 1 (draws ~60 mA, too much
 for GPIO pin). Per row mean IF power:
 
 - even rows (A) show cable path at full level. Odd rows (B) lower by
@@ -364,8 +336,7 @@ for GPIO pin). Per row mean IF power:
 - first IF samples of each chirp: switch transient stays inside
   existing boundary transient.
 
-Done when VNA numbers written down, VUnit green and bench test
-passes.
+Done when VNA numbers written down, VUnit green and bench test passes.
 
 ---
 
@@ -379,8 +350,7 @@ Read first: 13.2.
 - **Gain**: ~10.8 dBi per column on FR4 (sim at eps_r 4.6; 10.3 in the TX pair; FR4 loss
   costs ~4 dB).
 - **Beam**: azimuth HPBW >= 60 deg, elevation ~13 deg.
-- **Polarization**: linear, same on TX and RX. When mixing with COTS
-  antennas match their polarization.
+- **Polarization**: linear, same on TX and RX (match COTS antennas when mixing).
 
 ### 9.2 Why columns, not square arrays
 
@@ -394,9 +364,8 @@ two TX columns' phase centres.
 | 0.6 lambda = 31 mm | +-56 deg |
 | two 4x4 arrays side by side (~2.8 lambda) | +-10 deg, about the beam itself |
 
-Series-fed **1x8 column** is ~16 mm wide so two fit at lambda/2. They
-give narrow elevation beam, wide azimuth beam and angle unambiguous
-across it. Standard automotive FMCW layout.
+Series-fed **1x8 column** is ~16 mm wide so two fit at lambda/2: narrow elevation beam,
+wide azimuth beam, angle unambiguous across it. Standard automotive FMCW layout.
 
 ### 9.3 K8 - single patch first
 
@@ -408,8 +377,8 @@ across it. Standard automotive FMCW layout.
   dielectric plus copper so simulate h = 1.5 mm (line ~2.9 mm wide). Final
   numbers from openEMS (`scripts/antenna_design/`): ~60 % radiation efficiency
   on FR4, ~5.7 dBi per patch.
-- One fixed geometry, eps_r 4.4 design. Its simulated resonance vs eps_r is
-  calibration table (`sweep_eps_r.py`).
+- One fixed geometry, eps_r 4.4 design. Simulated resonance vs eps_r = calibration table
+  (`sweep_eps_r.py`).
 - Second board: line pair, 95 and 25 mm. S21 phase difference gives eps_eff
   with SMA launches cancelled. Loss difference gives dB/mm and tan d.
 - Edge-mount SMAs (Molex 73251-1150), soldered with the K5 skills.
@@ -424,9 +393,8 @@ across it. Standard automotive FMCW layout.
 Done when eps_r from patch and from lines' eps_eff agree within ~0.1
 and eps_eff, lambda_g and dB/mm written into `results.md`.
 
-Result (2026-10-23, `results.md` "Measured"): patch 4.61, lines 4.85. 0.24 gap misses
-target. K9 designed at 4.6. K9 witness settled gap (2026-11-09): two laminate
-panels, lines right (`results.md`).
+Result (`results.md` "Measured"): patch 4.61, lines 4.85. 0.24 gap misses target. K9
+designed at 4.6. K9 witness settled gap: two laminate panels, lines right (`results.md`).
 
 ### 9.4 K9 - columns
 
@@ -448,7 +416,7 @@ Designed in `scripts/antenna_design/column_sim.py`; results in `results.md`.
   better RX: 16 dBi and 120 deg.
 - Witness coupon (single patch or short line pair) on every board: K9 FR4
   batch may not be K8's.
-- Expected (sim, re-tuned at eps_r 4.6 on 2026-10-23): 10.8 dBi (10.3 in the TX pair),
+- Expected (sim, re-tuned at eps_r 4.6): 10.8 dBi (10.3 in the TX pair),
   azimuth HPBW ~79 deg, elevation 13.4 deg, ~2 deg of beam tilt per 0.1 eps_r. If the
   board is really 4.85 (the K8 lines): -1.8 dB, S11 -11.8 dB, tilt +5 deg. Witness
   patch tells which.
@@ -458,10 +426,9 @@ Designed in `scripts/antenna_design/column_sim.py`; results in `results.md`.
   50 MHz chirp: fc 5.750-5.850 GHz (SRD), about +-0.08 eps_r. Untuned column
   already holds at eps_r +-0.1 (S11 <= -15 dB, tilt <= 2 deg, gain -0.7 dB) so
   witness coupon picks fc. Redesign only if shift exceeds window.
-- **Outcome**: K9 batch reads ~4.8 past window. Boards kept (2026-12-05): fc and
-  mount tilt from elevation cut (9.5), 1.5-1.8 dB gain lost (`results.md`, K9).
-- Order TX and RX boards together: one batch, one fc. Run 9.5 turntable
-  curve at fc you will use.
+- **Outcome**: K9 batch reads ~4.8 past window. Boards kept: fc and mount tilt from
+  elevation cut (9.5), 1.5-1.8 dB gain lost (`results.md`, K9).
+- TX and RX boards from one batch, one fc. Run 9.5 turntable curve at fc you will use.
 
 ### 9.5 K9 - bench measurements
 
@@ -472,8 +439,7 @@ Designed in `scripts/antenna_design/column_sim.py`; results in `results.md`.
   - S21 between TX and RX boards vs spacing (isolation - replaces Part G's
     skipped isolation item). Reference: leakage E200 sees with COTS
     antennas at 1.5 m, measured once with same RX gain.
-- **Gain, pattern and phase curve on the LiteVNA, not the E200** (decided 2026-11-02;
-  recipe `scripts/antenna_design/k9_turntable.md`). In radar E200's own TX1 -> RX1
+- **Gain, pattern and phase curve on the LiteVNA, not the E200** (recipe `scripts/antenna_design/k9_turntable.md`). In radar E200's own TX1 -> RX1
   leak (~40-44 dB) lands within range bin of 2 m antenna path (~32 dB plus cables),
   only 5-10 dB under it: several dB on level, tens of degrees on psi. VNA has no
   such leak (floor -81 dB at IFBW 12 Hz).
@@ -505,12 +471,15 @@ Done when both boards characterized (S11, coupling, isolation vs spacing, gain
 
 ### 9.6 TX power with patches
 
+E200 formula.
+
 ```
 SDR_TX_GAIN_DB ~ 14 - G_tx + L_txcable + L_switch - 6.5   # dB; 6.5 dBm = typ port at 0 dB
 ```
 
-`L_switch` is IL measured in 8.2 (3.0 dB). With TX pair's 10.3 dBi (sim) and
-1.9 dB cable it gives +2.1: above 0 so patches run at 0 dB, ~12 dBm EIRP (1.3).
+`L_switch` is IL measured in 8.2 (3.0 dB). With 1.9 dB cable and TX pair's expected
+8.5-8.8 dBi (K9 batch, sim 10.3) it gives +3.6 to +3.9: above 0 so patches run at 0 dB,
+~10 dBm EIRP (1.3).
 Redo with measured gain (9.5): above 12.4 dBi result goes negative again.
 
 **Value belongs to antenna.** 0 dB into 16 dBi sector is ~20 dBm EIRP, 6 dB
@@ -539,7 +508,7 @@ Read first: 13.4.
   `CHIRP_FC_HZ` (fc may move, 9.4). `d` is physical 25.9 mm.
 - A half-bin error in `f_d` leaves 0.7 deg of psi at 128 chirps per antenna: ~0.22 deg
   of angle at boresight, 0.26 at 30 deg. Sub-bin refinement on log power takes it
-  under 0.01 deg (K10 exercise, 2026-10-28).
+  under 0.01 deg (K10 exercise).
 - **Sign**: `IF = TX * conj(RX)` conjugates echo phase so sign of psi vs
   theta runs opposite to textbook. Fix by experiment (walk to one side) and
   write into `CLAUDE.md` next to Doppler sign.
@@ -562,9 +531,16 @@ Done when fake targets at +-30 deg come back within 1 deg at 0 and +-20 m/s (Dop
 correction at work) and in field person walking known line traces
 it.
 
+Result: fake targets met it (`test_target_sim.py`); TDM adds ~3 ms to `process_cpi`,
+`apply_if` doubles. Cable test (`20261102-201835` pad, `-211213` baseline, `-212202`
+saver): sign confirmed, psi std ~0.03 deg, no A/B offset; saver step read 19 deg over
+its bare VNA phase. Field half not run.
+
 ### 10.2 K11 - field day 2
 
-(x, y) tracker moved to Phase 7 (L5). This step records what it validates on (L7b).
+**Partial runs only** (2026-11-19/21, psi0 unset), feeding L7a and L7b-partial. psi0,
+walked line and car not run. Kept as reference. (x, y) tracker =
+Phase 7 (L5); this step records what it validates on (L7b).
 
 - One change at a time: RX column in place of grid (COTS sector still TX)
   then TX board through switch with TDM on. Set the TX gain per 9.6 at each TX
@@ -581,21 +557,15 @@ field check) and recordings exist for Phase 7's L7b.
 
 ---
 
-## 11. Decision gate - fabric FFT/CFAR
+## 11. Decision gate - fabric FFT/CFAR: dropped
 
-Not planned in Phase 6. Revisit when one of these holds:
-
-- After K1's fixes host fps with TDM + tracking falls below what tracker needs
-  (~10-15 CPIs/s).
-- Standalone sensor (detections-only link) or microsecond latency becomes goal.
-
-Design notes for when it comes:
+Dropped. Notes in case fabric FFT returns:
 
 - `N_IF` = 707 is not a power of two. Xilinx FFT wants 512 or 1024: zero-pad
   to 1024 or pick `SWEEP_LEN` = 8 x 512 = 4096 (72 us) or 8 x 1024 = 8192 (145 us)
   so leg is power of two.
-- Budget: 99/220 DSPs used since the folded FIR (TDM adds none); range + Doppler FFT ~10-35 DSPs
-  and corner turn BRAM-bound (archived Phase 5 guide, Section 4.2).
+- Corner turn is BRAM-bound (archived Phase 5 guide, Section 4.2): a small FPGA
+  without DDR cannot hold one CPI.
 
 ---
 
@@ -626,11 +596,9 @@ Design notes for when it comes:
 
 ## 13. Reading - before each lane
 
-Phase 6 mostly new ground: RF measurement, antennas, array signal processing
-(tracking reading: Phase 7, Section 4). Per lane: concepts worth owning before building,
-what to read, small exercise that makes them stick. Read lane's list
-before its first step. Exercises are hour or two each, in numpy, openEMS or
-on paper.
+Per lane: concepts to own before building, reading, small exercise (hour or two, numpy,
+openEMS or paper). Tracking reading: Phase 7, Section 4. Read a lane's list before its
+first step.
 
 ### 13.1 RF measurement and soldering (before K4)
 
@@ -700,7 +668,7 @@ Exercises:
 
 ### 13.3 Tracking: moved to Phase 7
 
-Section 4 of `docs/AntSDR_Phase7_Tracking_Guide.md` (2026-11-05).
+Section 4 of `docs/AntSDR_Phase7_Tracking_Guide.md`.
 
 ### 13.4 Angle estimation and TDM-MIMO (before K7 and K10)
 
@@ -775,5 +743,5 @@ In short:
 - **Later option**: in 2R2T TX2 live too and fabric could put NCO on
   TX1 or TX2 per chirp: 2T2R TDM, four virtual elements, no external switch - step
   to take if angle *resolution* ever wanted. Still 30.72 MSPS.
-- **Preview of 6 m bins without any of this**: replay 50 MHz recording using only
-  first half of each chirp's samples (25 MHz of sweep, 6 m bins, 3 dB less SNR).
+- **Preview of 6 m bins**: replay 50 MHz recording using only first half of each chirp's
+  samples (25 MHz of sweep, 6 m bins, 3 dB less SNR).

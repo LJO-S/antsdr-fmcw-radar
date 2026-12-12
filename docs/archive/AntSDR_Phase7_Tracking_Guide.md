@@ -1,20 +1,18 @@
 # AntSDR E200 - Phase 7: tracking (Part L)
 
-Parallel with Phase 6 (Part K). Split out of Phase 6 on 2026-11-05: takes K3
-(tracker in range and velocity) and tracker half of K11 (x, y). Phase 6 keeps field
-days (RF work); they record sessions this phase validates on (Section 12).
+Split out of Phase 6: takes K3 (tracker in range and velocity) and tracker half of K11
+(x, y). Phase 6 field days record the sessions this phase validates on (Section 12).
 
-Same contract: guide specifies, you write code. Conventions in `CLAUDE.md` and
-`.claude/rules/` (`dsp.md` detection pipeline, `app.md` worker and GUI); guide states only what is new. "G6" = the Phase 6 guide.
+Guide specifies, you write code. Conventions in `CLAUDE.md` and `.claude/rules/` (`dsp.md`,
+`app.md`). "G6" = the Phase 6 guide.
 
 ## 1. What and why
 
-Today each CPI's detections go straight to screen: list flickers at 25 CPI/s
-with targets near threshold, CFAR false alarms (~0.1 per CPI), four chirp spurs
-and in triangle mode up-only and down-only detections. Tracker gives
-stable IDs, smoothed range and velocity (later x and y), no one-CPI false alarms on
-screen. Also first estimation work of project: Kalman filters, consistency
-tests, data association.
+Each CPI's detections go straight to screen: list flickers at 25 CPI/s near threshold,
+CFAR false alarms (~0.1 per CPI), four chirp spurs, in triangle mode up-only and down-only
+detections. Tracker gives stable IDs, smoothed range and velocity (later x and y), no
+one-CPI false alarms. Also first estimation work: Kalman filters, consistency tests, data
+association.
 
 | Step | Payoff | Gated by |
 |---|---|---|
@@ -24,24 +22,22 @@ tests, data association.
 | L3 app, playback, replay | Tracks live and on recordings | L2 |
 | L4 GUI | PPI-first Tracks tab, track list | L3 |
 | L5 tracker in (x, y) | EKF on (r, theta, v_r) | L2 (L4 to display) |
-| L7 real targets | Validation on field recordings | K6 for (r, v), field day 2 for (x, y) |
+| L7 real targets | Validation on K11's partial runs | Nothing (recorded) |
 
 ```
 L0 reading -> L1 SNR -> L2 tracker (r, v) -> L3 app/replay -> L4 GUI
                                  \
                                   \
                                   --> L5 tracker (x, y), fake targets with theta0
-Phase 6 K6, field day 1 ----------------------------------> L7a validate (r, v)
-Phase 6 field day 2 (patches + TDM on air, psi0 set) -----> L7b validate (x, y)
+K11 partial runs (TDM on air, psi0 unset) ----------------> L7a (r, v), L7b-partial (x, y)
 ```
 
-**Done** when synthetic tests pass, loopback fake targets track live, real targets
-track on recordings: (r, v) on K6's, (x, y) on field day 2's. Phase closes after
-Phase 6's field days; everything before L7 can run now.
+**Done** when synthetic tests pass, loopback fake targets track live, and L7a +
+L7b-partial hold on K11's partial runs. Full L7b not run.
 
-**Not in this phase**: drones; JPDA, MHT, PMBM/PHD; a particle filter; clustering in the
-core; recording tracks (they are deterministic from detections and timestamps, so replay
-regenerates them); tracking in the fabric.
+**Not in this phase**: drones; JPDA, MHT, PMBM/PHD; particle filter; clustering in the
+core; recording tracks (deterministic from detections and timestamps, replay regenerates
+them); tracking in the fabric.
 
 ## 2. The problem as this radar poses it
 
@@ -52,17 +48,16 @@ regenerates them); tracking in the fabric.
   22 m/s (lowest: 32 m/s in triangle + TDM), so nothing aliases short of ~115 km/h. A
   target first seen above it can't be tracked: its aliased v predicts the wrong range
   (gtrack resolves this by unrolling Doppler; out of scope).
-- **Detections per target**: Part G showed mostly one dot per car, person or bike,
-  sometimes two for walkers. NMS (`dsp.NMS_SIZE` 3, 7x7 window, `dsp.py` `nms`) already acts
-  as rough cluster: +-3 range bins (+-9 m) and +-3 velocity bins.
+- **Detections per target**: mostly one dot per car, person or bike, sometimes two for
+  walkers. NMS (`dsp.NMS_SIZE` 3, 7x7 window, `dsp.py` `nms`) acts as rough cluster: +-3
+  range bins (+-9 m) and +-3 velocity bins.
 - **Velocity bins**: 2.02 m/s sawtooth, 1.01 triangle or TDM, 0.5 triangle + TDM.
 - **False alarms**: CFAR at 1e-6 over ~90k cells, ~0.1 per CPI; clutter residue near
   v = 0; four fixed spurs at 56, 168, 337 and 360 m (`docs/rf_and_regulatory.md`, "Spurs
   riding the chirp"), fixed r with a nonzero v that differs per mode.
-- **Timing**: 6-30 CPIs/s, irregular (the rate falls with detections and fake targets).
-  TDM doubles CPI: recorded 22-25 CPIs/s at 128 reps (13 at 256), 13.7 with
-  triangle + TDM. 6.5 delays stretch with it (walker ~1.9 s at 15 CPIs/s);
-  L5 runs at these rates: test there, not at 25.
+- **Timing**: 6-30 CPIs/s, irregular (falls with detections and fake targets). TDM doubles
+  CPI: 22-25 CPIs/s at 128 reps (13 at 256), 13.7 triangle + TDM. 6.5 delays stretch with
+  it (walker ~1.9 s at 15 CPIs/s); test L5 at these rates, not 25.
 
 ## 3. Filter choice
 
@@ -74,18 +69,16 @@ regenerates them); tracking in the fabric.
 | Does the target change behaviour? | the motion model is sometimes wrong | Q (`sa`) -> adaptive Q -> IMM |
 
 Target that stops, starts or brakes is still linear: constant velocity plus random
-acceleration. Q carries it. `sa` = how hard targets may manoeuvre.
+acceleration, carried by Q. `sa` = how hard targets may manoeuvre.
 
 ### 3.2 The choices
 
 - **(r, v): linear Kalman filter.** F linear and H = I (both measured) so KF is
-  optimal. EKF or UKF reduce to same equations. Even sawtooth
-  range-Doppler coupling is linear (6.3).
+  optimal. Even sawtooth range-Doppler coupling is linear (6.3).
 - **(x, y): EKF.** Constant velocity in Cartesian is linear, measurement
   (r, theta, v_r) is not. TI's gtrack uses this EKF. Jacobian is 12 closed-form
   terms (9.1). Not polar state: straight-line target is not constant-velocity in polar.
-- **No particle filter**: pays only for multi-modal or strongly non-Gaussian
-  uncertainty (angle-only tracking, track-before-detect).
+- **No particle filter**: pays only for multi-modal or strongly non-Gaussian uncertainty.
 - **UKF, adaptive Q, IMM**: only on evidence (Section 10).
 
 ### 3.3 Measured v is the advantage
@@ -102,9 +95,10 @@ Constant-velocity filter, steady state under 8 m/s^2 braking, 25 CPI/s, `sr` 0.7
 
 - Measured v cuts lag ~tenfold: braking car shows new speed next CPI.
 - At `sa` 3 hard braking puts mean NIS at 9.21 gate, track drops out.
-  Normal braking (3 m/s^2) gives NIS 3. Raising `sa` costs little noise bc v is measured. **Default `sa` = 10** (5 until 2026-11-12), tuned by NIS (L0 exercise 1, L7).
-- Why 10: mean NIS hides tail. On L2 tracker (30 runs each, 25 CPI/s, Pd 0.9,
-  6.5's fail floor in place) share of runs keeping one ID:
+  Normal braking (3 m/s^2) gives NIS 3. Raising `sa` costs little noise bc v is measured.
+  **Default `sa` = 10**, tuned by NIS (L0 exercise 1, L7).
+- Why 10: mean NIS hides tail. L2 tracker (30 runs each, 25 CPI/s, Pd 0.9, 6.5's fail floor
+  in place) share of runs keeping one ID:
 
   | Scene | `sa` 5 | `sa` 10 |
   |---|---|---|
@@ -131,13 +125,12 @@ Constant-velocity filter, steady state under 8 m/s^2 braking, 25 CPI/s, `sr` 0.7
   | 20 dB SNR (sigma_theta 1.8 deg) | 0.14 | 0.43 |
   | 13 dB SNR (sigma_theta 4 deg) | 0.7 | 2.2 |
 
-  L0 exercise 3 (300 m, 13 dB): UKF lowers NEES ~30 %, not enough to switch. EKF
-  stays, larger `sa` (9.1).
+  L0 exercise 3 (300 m, 13 dB): UKF lowers NEES ~30 %, not enough. EKF stays, larger `sa` (9.1).
 - **Track start**: v_r gives only radial part of velocity, sideways part starts
   with large variance. `v_r = (x vx + y vy) / r` reads (x, vx) and (-x, -vx) alike
   while x uncertain: near boresight at 300 m and 13 dB few tracks start on wrong
   sideways sign, take seconds to recover. No Gaussian filter (EKF or UKF) fixes that.
-- Same geometry shows in (r, v) as apparent radial acceleration: target at speed
+- Same geometry in (r, v) = apparent radial acceleration: target at speed
   s passing at distance d has `d2r/dt2 = s^2 d^2 / r^3`, up to `s^2 / r` at closest
   approach (11 m/s^2 for 15 m/s at 20 m). In (r, v) `sa` must absorb it, Cartesian state removes it.
 
@@ -154,43 +147,32 @@ Read:
     - L5 blueprint
     - EKF on (r, theta, v_r)
     - tracking via gating + scoring + allocation
-- [ ] Bar-Shalom, Li, Kirubarajan, *Estimation with Applications to Tracking and Navigation*:
-  (look up, don't read cover to cover) 
-  - Kinematic-models chapter (discrete white-noise acceleration, DWNA: Q in 6.3, not continuous CWNA) when writing Q 
-  - Consistency of state estimators (NEES/NIS and chi-square bounds) when tuning 
-  - IMM only if Section 10 deems it necessary
+- [ ] Bar-Shalom, Li, Kirubarajan, *Estimation with Applications to Tracking and Navigation*
+  (look up, don't read cover to cover):
+  - Kinematic-models chapter (DWNA: Q in 6.3, not continuous CWNA) when writing Q
+  - Consistency of state estimators (NEES/NIS, chi-square bounds) when tuning
+  - IMM only if Section 10 says so
 - [ ] Blackman, Popoli, *Design and Analysis of Modern Tracking Systems*: look up the SPRT track
   score if false tracks appear.
 - Optional: 
   - [ ] *Systematic Analysis of the PMBM, PHD, JPDA and GNN Multi-Target Tracking Filters* ([IEEE](https://ieeexplore.ieee.org/document/9011349/)), the four families side by side; 
   - [ ] *A Survey of Manoeuvring Target Tracking Methods* ([arXiv 1503.07828](https://arxiv.org/pdf/1503.07828)), motion models and IMM.
 
-Tools: 
-- FilterPy: 
-  - for the exercises 
-  - don't use in `common/tracking.py`
-- Stone Soup: 
-  - ([docs](https://stonesoup.readthedocs.io/)) 
-  - Reference: run its JPDA on replayed detections, compare with your GNN. 
-  - Metrics: NIS/NEES to tune, OSPA/GOSPA to compare trackers.
+Tools:
+- FilterPy: exercises only, not in `common/tracking.py`
+- Stone Soup ([docs](https://stonesoup.readthedocs.io/)): run its JPDA on replayed
+  detections, compare with your GNN. NIS/NEES to tune, OSPA/GOSPA to compare trackers.
 
 Exercises (numpy, an evening each):
-1. [x] **NIS**: 
-      - constant-velocity KF on one synthetic target
-      - r and v measured 
-      - Plot NIS over time, check mean ~2 (measurement dimension) 
-      - Mistune `sa` 10x each way, watch NIS and lag
-2. [x] **Measured v in association**: 
-      - two crossing targets 
-      - tracked with and without v measurement (how much v buys)
-      - Result: with v no swaps from dv 2 m/s at `sa` 5; r only swaps up to 6-8 times
+1. [x] **NIS**: constant-velocity KF on one synthetic target, r and v measured. Plot NIS
+      over time, check mean ~2 (measurement dimension). Mistune `sa` 10x each way, watch
+      NIS and lag
+2. [x] **Measured v in association**: two crossing targets, tracked with and without v
+      measurement. Result: with v no swaps from dv 2 m/s at `sa` 5; r only swaps up to 6-8 times
         (2-3 at matched `sa`). NMS merges first; GNN is enough.
-3. [x] **EKF vs UKF**: 
-      - constant-velocity target at 300 m in (x, y) 
-      - measure as (r, theta, v_r) at 13 and 20 dB SNR (sigma_theta from G6 10.1)
-      - Run both filters over Monte Carlo runs, compare mean NEES (4 for 4-state filter)
-      - Settles whether L5 needs UKF at long range
-      - Result (`ex3_ekf_ukf.py`, random heading): 20 dB both consistent. 13 dB neither in
+3. [x] **EKF vs UKF**: constant-velocity target at 300 m in (x, y), measured as
+      (r, theta, v_r) at 13 and 20 dB SNR (sigma_theta from G6 10.1). Monte Carlo, compare
+      mean NEES (4 for 4-state filter). Settles whether L5 needs UKF at long range. Result (`ex3_ekf_ukf.py`, random heading): 20 dB both consistent. 13 dB neither in
         the first 5 s (wrong-sign start, 3.4); UKF ~30 % lower NEES, alpha flat; `sa` 10
         consistent after that, with lower RMS. EKF for L5.
 
@@ -200,20 +182,19 @@ Done when three exercises run and results noted.
 
 ## 5. L1 - SNR per detection (no board)
 
-- Every target dict gains `snr_db`: 
-  - detection cell's power over CFAR noise estimate (same cell-averaging estimate threshold uses), in dB. 
-  - Triangle "both": `avg_pwr` over mean of two ramps' noise estimates (down one Doppler-aligned like `avg_pwr`)
-  - up-only and down-only on their own ramp's map. 
-  - TDM: on `|X_A|^2 + |X_B|^2`. Signal and noise estimate both double: per-channel SNR angle-noise formula wants (9.1), not 3 dB above it (Monte Carlo on `cfar_ca_2d`, 2026-11-11).
+- Every target dict gains `snr_db`:
+  - detection cell's power over CFAR noise estimate (same estimate threshold uses), in dB.
+  - Triangle "both": `avg_pwr` over mean of two ramps' noise estimates (down one
+    Doppler-aligned like `avg_pwr`). Up-only and down-only on their own ramp's map.
+  - TDM: on `|X_A|^2 + |X_B|^2`. Signal and noise both double: gives the per-channel SNR the
+    angle-noise formula wants (9.1), not 3 dB above it.
 - `offline/profile_cpi.py` mirrors `process_cpi` and asserts it equal: change both.
-- `replay --check` compares whole dicts (`offline/replay.py`, `check()` and `Player`'s per-CPI check): 
-  - Problem: new key fails every older session. 
-  - Solution: compare only keys recorded line has. Older sessions keep checking exact, new sessions record `snr_db` and check it too.
+- `replay --check` compares whole dicts (`offline/replay.py`, `check()` and `Player`'s
+  per-CPI check). New key would fail every older session, so compare only keys the recorded
+  line has.
 
-Done when:
-  - old reference sessions still pass `replay --check` 
-  - fresh session with `snr_db` passes, 
-  - a fake target's `snr_db` moves 20 dB per decade of `amp`.
+Done when old reference sessions pass `replay --check`, a fresh session with `snr_db`
+passes, and a fake target's `snr_db` moves 20 dB per decade of `amp`.
 
 ---
 
@@ -229,8 +210,8 @@ Done when:
 
 ### 6.2 Filter interface
 
-Filter level, not matrix level: KF, EKF, UKF and IMM plug in
-without touching association or track management:
+Filter level, not matrix level: KF, EKF, UKF, IMM plug in without touching association
+or track management:
 
 ```
 class TrackFilter:                 # one instance per track
@@ -247,14 +228,11 @@ class TrackFilter:                 # one instance per track
     pair_d2(filters) -> d2 (n, n)               # duplicates
 ```
 
-`predict` and `update` are one-filter calls of batched versions: one
-code path, filter tests run what tracker runs.
+`predict` and `update` are one-filter calls of the batched versions: one code path, filter
+tests run what tracker runs.
 
-Model chosen once from config: 
-- `TDM_EN` = True -> EKF (or UKF) 
-- `TDM_EN` = False -> KF 
-
-One session = one config, nothing switches mid-run. Until L5 exists `TDM_EN` also gets (r, v) KF, theta ignored.
+Model chosen once from config: `TDM_EN` True -> EKF (or UKF), False -> KF. One session =
+one config. Until L5 exists `TDM_EN` also gets (r, v) KF, theta ignored.
 
 ### 6.3 The (r, v) Kalman filter
 
@@ -293,13 +271,12 @@ where k = CHIRP_FC_HZ * T_EFF / CHIRP_BW_HZ   # ~0.012 s, dsp.md "Range-Doppler 
     - `sr` = 0.7 m (sub-bin refined, bins are 3.0 m)
     - `sv` = 0.5 m/s
     - `sa` = 10 m/s^2 (3.3)
-    - Fixed R to start; per-detection scaling from `snr_db` is upgrade (Section 10).
-    - `sr` and `sv` cover measurement noise only. On car strongest reflection wanders
-      over body (gtrack car gate +-4 m, +-2 m/s): expect L7a to need larger
-      `sr` for cars (Section 10).
-- **Why DWNA**: Labbe and gtrack (2.3) recommend continuous model (CWNA,
-  `Q = q * [[dt^3/3, dt^2/2], [dt^2/2, dt]]`) for irregular dt. Measured 2026-11-06, 8 m/s^2
-  braking, CWNA's `q` matched to `sa` 5 at 25 CPI/s, mean NIS:
+    - Fixed R; per-detection scaling from `snr_db` is upgrade (Section 10).
+    - `sr` and `sv` cover measurement noise only. On a car strongest reflection wanders over
+      body (gtrack car gate +-4 m, +-2 m/s): expect L7a to need larger `sr` (Section 10).
+- **Why DWNA**: Labbe and gtrack (2.3) recommend continuous CWNA
+  (`Q = q * [[dt^3/3, dt^2/2], [dt^2/2, dt]]`) for irregular dt. Measured, 8 m/s^2
+  braking, CWNA `q` matched to `sa` 5 at 25 CPI/s, mean NIS:
 
   | CPI rate | DWNA | CWNA |
   |---|---|---|
@@ -322,9 +299,8 @@ where k = CHIRP_FC_HZ * T_EFF / CHIRP_BW_HZ   # ~0.012 s, dsp.md "Range-Doppler 
      (+-3 range and +-3 velocity bins around its prediction). A walker's second dot sits
      1-2 velocity bins off, at d^2 12-48: outside the gate, inside the window.
 
-  Why two stages: fresh tentative track has large S so d^2 to everything small,
-  in one stage steals detections from confirmed tracks. (Textbook alternative: cost
-  `d^2 + ln|S|`.)
+  Why two stages: fresh tentative track has large S so small d^2 to everything, steals
+  detections from confirmed tracks in one stage. (Textbook alternative: cost `d^2 + ln|S|`.)
 - Triangle: every `kind` is accepted, each with its own H.
 - **Accepted limit**: two targets in one NMS window = one detection = one track (two
   people side by side). Angle cannot split: two virtual elements give
@@ -332,9 +308,9 @@ where k = CHIRP_FC_HZ * T_EFF / CHIRP_BW_HZ   # ~0.012 s, dsp.md "Range-Doppler 
 
 ### 6.5 Track management
 
-- **Confirm**:
-  - M of N CPIs hit (3 of 4) **and** the kinematic check has passed, on a CPI with a hit (a coasting track never confirms; the check passes at age W). 
-  - Tentative tracks not shown (L4 has toggle).
+- **Confirm**: M of N CPIs hit (3 of 4) **and** kinematic check passed, on a CPI with a hit
+  (coasting track never confirms; check passes at age W). Tentative tracks not shown (L4
+  toggle).
 - **Kinematic check (`dr/dt = v`)**, i.e. the spur filter: rejects any detection stream
   whose range does not move with its v (only spurs tested, (i)):
   - Over track's history (last `W` = `TRACK_KINEMATIC_WINDOW_S`, 3 s) fit slope of *measured* r vs t
@@ -351,13 +327,13 @@ where k = CHIRP_FC_HZ * T_EFF / CHIRP_BW_HZ   # ~0.012 s, dsp.md "Range-Doppler 
   - **Why pass at 2k**: real target d ~ 0, spur (fixed r) d ~ v_mean. Two bells |v|
     apart, each needs k sigma room, so gap must hold 2k sigma. Then spur passes
     with at most Phi(-k) (k 3: 0.13 %) whatever sr, sv, CPI rate and v (Monte
-    Carlo over all four, 2026-11-11). Passing once `sigma_slope < |v| / k` let up to 90 % of
+    Carlo over all four). Passing once `sigma_slope < |v| / k` let up to 90 % of
     spurs through (~50 % at defaults). Leaving sigma_vmean out of condition did too
     for large sv.
   - **Why fail at 2k, not k**: check runs every CPI for track's whole life. Failing
     at k sigma deleted ~80 % of real tracks within 2 min, at 2k none (2 Phi(-2k) per CPI).
     Costs nothing on spurs: their d ~ |v| crosses 2k sigma_d when decisive.
-  - **Why the `|v_mean| / 2` floor** (2026-11-12): sigma_d assumes white noise, shrinks
+  - **Why the `|v_mean| / 2` floor**: sigma_d assumes white noise, shrinks
     to ~0.1 m/s over W so bare 2k rule fails at 0.66 m/s. Car's strongest reflection
     wanders over body (correlated range noise), braking or pass leaves `da`
     term above: real confirmed tracks were deleted. Spur d ~ |v|, real target
@@ -393,7 +369,7 @@ where k = CHIRP_FC_HZ * T_EFF / CHIRP_BW_HZ   # ~0.012 s, dsp.md "Range-Doppler 
     `TRACK_STOP_COAST_S` (5 s), coasting with v set to 0 (stopped target should not
     drift). Person who stops keeps ID for 5 s, then gets new one. One bin is
     enough: MTI drops walker at 0.5-1.5 m/s (by SNR), inside 2.02 m/s bin.
-    Checked on L2 tracker (2026-11-12, 30 runs of 60 s each):
+    Checked on L2 tracker (30 runs of 60 s each):
     - Zeroing v on a miss does not shake off slow walker still detected:
       1.2, 1.5 and 1.8 m/s, MTI on, sawtooth and TDM bins, one ID in every run.
     - Capping P while it coasts (sigma_v <= one bin, sigma_r <= bin x coast time) changes
@@ -416,22 +392,17 @@ where k = CHIRP_FC_HZ * T_EFF / CHIRP_BW_HZ   # ~0.012 s, dsp.md "Range-Doppler 
 
 ### 6.6 Placement
 
-- `common/tracking.py`: 
-  - pure numpy/scipy, no Qt.
-  - `Tracker(cfg).update(detections, t, mti_en) -> list[Track]`, all tracks; 
-  - GUI filters by status.
-  - no FilterPy
-- `Track`: 
-  - Content: id, status (tentative / confirmed), filter (state, covariance), hits, misses,
-  time of last update, age, last detection's `snr_db` (for track list), W
-  (3 s, trimmed by time) history of measured `(t, r, v)` (plus `x, y` in L5) for
-  kinematic check and ~2 s tails,
-  with v unrolled to track (predicted v + wrapped innovation, so track that speeds
-  past `MAX_VELOCITY` keeps passing check), and last update's NIS (written each CPI
-  by L3's `replay`).
+- `common/tracking.py`: pure numpy/scipy, no Qt, no FilterPy.
+  `Tracker(cfg).update(detections, t, mti_en) -> list[Track]` returns all tracks, GUI
+  filters by status.
+- `Track`: id, status (tentative / confirmed), filter (state, covariance), hits, misses,
+  time of last update, age, last detection's `snr_db` (track list), W (3 s, trimmed by time)
+  history of measured `(t, r, v)` (plus `x, y` in L5) for kinematic check and ~2 s tails,
+  v unrolled to track (predicted v + wrapped innovation, so a track speeding past
+  `MAX_VELOCITY` keeps passing), and last update's NIS (written each CPI by L3's `replay`).
   "Coasting" = confirmed and not updated this CPI.
-  - Size: history is `deque(maxlen=...)`, ~19 kB per track as Python tuples (90
-    entries of 5 floats, measured), ~2 MB at `TRACK_MAX`. Nothing grows with age.
+- Size: history is `deque(maxlen=...)`, ~19 kB per track (90 entries of 5 floats), ~2 MB at
+  `TRACK_MAX`. Nothing grows with age.
 
 
 ### 6.7 Config (group `tracking`; the GUI rows come for free)
@@ -458,7 +429,7 @@ Gates (9.21, 11.34) are chi-square constants, not config.
 ### 6.8 Cost
 
 CPI budget ~33 ms, `process_cpi` takes ~25: tracker gets few ms at most.
-Measured 2026-11-12 on the L2 tracker, 98 confirmed tracks, Pd 0.9, 2 false alarms per CPI:
+Measured on the L2 tracker, 98 confirmed tracks, Pd 0.9, 2 false alarms per CPI:
 
 | Version | ms per CPI |
 |---|---|
@@ -468,10 +439,9 @@ Measured 2026-11-12 on the L2 tracker, 98 confirmed tracks, Pd 0.9, 2 false alar
 - Batched: classmethods of 6.2, one numpy pass for all tracks.
 - Running sums: `[n, t, t^2, r, t*r, v]` per track, t relative to its birth, added on
   append and subtracted on drop: O(1) per CPI. Drift over a 24 h track: 1e-5 m/s.
-- Left: gathering x and P from tracks ~6x per CPI; struct of arrays
-  would remove it if needed.
-- L5's EKF must batch same way: per-track loop measured ~45 us per track
-  (2026-11-05), ~5 ms at `TRACK_MAX` before track management.
+- Left: gathering x and P from tracks ~6x per CPI; struct of arrays would remove it.
+- L5's EKF must batch same way: per-track loop ~45 us per track, ~5 ms at `TRACK_MAX`
+  before track management.
 
 ### 6.9 Tests (`tests/test_tracking.py`, `__main__` asserts)
 
@@ -493,7 +463,7 @@ dt jittered over 20-50 ms.
 - (i) Spurs: fixed r with v = 2, 10 and 40 m/s at Pd 1, 60 s x 20 seeds per spur: at
   most 0.5 % of spur-born tracks confirm and none stays confirmed 1 s (measured 0 / 0.29 /
   0.13 %, ~0.55 s: the check's Phi(-k) pass, then r runs off at v and the track times
-  out; the pre-2026-11-14 leak gave 3 % at 2 m/s). Then
+  out). Then
   reference sessions (`data/sessions/20261102-19*`, real RF, all four spurs) through
   tracker: no confirmed track sits at spur range for 1 s (fake targets pass through
   them, spur stays while its v says it moves). They live on laptop; this
@@ -505,8 +475,7 @@ dt jittered over 20-50 ms.
 - Confirmation delay: a walker at 1.5 m/s and a car at 15 m/s confirm within 1.25x the 6.5
   delay T computed from the config (median; p90 within 2x). At the defaults ~1.6 s and ~0.35 s.
 
-Field cases (added 2026-11-12; (a)-(k) use white noise and gentle motion). Each over ~30
-seeds, as a share of runs:
+Field cases ((a)-(k) use white noise and gentle motion). Each over ~30 seeds, as share of runs:
 - (p) Hard braking: a car at 15 m/s brakes at 8 m/s^2 to 3 m/s: one ID in >= 90 %.
 - (q) Passing: car at 15 m/s on straight line 30 m off boresight, in (r, v):
   one ID in >= 90 %.
@@ -529,19 +498,16 @@ Done when (a)-(k), (p)-(s) and the delay check pass.
 
 ## 7. L3 - app, playback, replay
 
-- **Worker**: owns tracker (state across CPIs), calls
-  `tracker.update(targets, t_cpi, mti_en)` right after `process_rx_data` with CPI's
-  capture timestamp (one recorder writes to `index.csv`, so replay reproduces it)
-  and MTI state, rebuilds it on RE-CONFIGURE (incl. revert).
-  Fake-target edit does not rebuild it: old tracks coast out.
+- **Worker**: owns tracker, calls `tracker.update(targets, t_cpi, mti_en)` right after
+  `process_rx_data` with CPI's capture timestamp (recorded in `index.csv`, so replay
+  reproduces it) and MTI state. Rebuilt on RE-CONFIGURE (incl. revert). Fake-target edit
+  does not rebuild it: old tracks coast out.
 - **New signal `tracks`**: snapshots (plain dicts or copies), never live `Track`
   objects (worker keeps mutating them). With `TRACK_EN` off there is no tracker and no
   signal. Built (8.1): `(snapshots, capture t)`, and `results` carries the capture t too.
-- **Playback**: `PlaybackWorker` owns its own tracker, runs it on recorded times and
-  emits `tracks`. Seek resets tracker, warms up again from new
-  position.
-- **Replay**: default output is one JSON line per CPI with tracks, incl. NIS, for
-  offline tuning (L7). `--track` runs tracker on session recorded without it;
+- **Playback**: `PlaybackWorker` owns its tracker, runs it on recorded times, emits
+  `tracks`. Seek resets tracker, warms up from new position.
+- **Replay**: default output = one JSON line per CPI with tracks, incl. NIS (L7 tuning). `--track` runs tracker on session recorded without it;
   `--set TRACK_X=V` (repeatable) overrides tracking fields only, so the detections stay
   exact. `--check` stays detections-only.
 
@@ -556,16 +522,14 @@ table in `TODO.md`.
 Build changes in 8.1. Tabs: Tracks, Signal, History, Config.
 
 **Tracks tab**
-- One toolbar row: MTI, Detections, Tentative, Up/Down, Record and notes field. Replaces
-  checkboxes under plots.
+- One toolbar row: MTI, Detections, Tentative, Up/Down, Record and notes field.
 - Left, ~60 %: Sector-PPI. With TDM off, range-velocity plot takes this slot,
   right column holds only track list.
 - Right top: range-velocity plot, tracks and detections, drawn over up-chirp RD
   map, dimmed: moving noise floor shows radar live. In playback magenta rings
   for recorded detections stay here.
 - Right bottom: track list. Confirmed tracks only, sorted by track number so rows do
-  not jump. Columns: ID, r, v, az (TDM only), SNR, age. Current RCS column goes:
-  nothing fills it.
+  not jump. Columns: ID, r, v, az (TDM only), SNR, age.
 
 **Tracks on the plots**: appear automatically once confirmed, as label with ~2 s
 tail. One colour for all (green), red while approaching (v < 0), blue while receding;
@@ -589,9 +553,9 @@ stands out in History tab.
 - History: tracks over range-vs-time and velocity-vs-time images, coloured as on
   plots; selected one as yellow line.
 
-**Speed**: GUI shares GIL with worker. Old Radar tab cost ~13.5 ms per CPI
-at 20 detections and ~25 ms at 100 (table below). So: every CPI taken in, only
-current tab drawn, tables refresh at <= 5 Hz. Budget for one Tracks-tab draw: 8 ms at 20
+**Speed**: GUI shares GIL with worker. Old Radar tab cost ~13.5 ms per CPI at 20
+detections and ~25 ms at 100 (table below). So: every CPI taken in, only current tab
+drawn, tables refresh at <= 5 Hz. Budget for one Tracks-tab draw: 8 ms at 20
 detections per CPI + 10 tracks with TDM, 15 ms at 100 + 96 with Tentative on.
 
 Done when live and playback show layout with fake targets tracked in loopback, at no
@@ -599,16 +563,14 @@ lower CPI rate than before (45.8 CPIs/s, L3).
 
 ### 8.1 As built
 
-Built 2026-11-15 (8224403, 141e42f to 7b8c0c6, then the History tab). Rules in
-`.claude/rules/app.md`. Spec above stands, except:
+Built (8224403, 141e42f to 7b8c0c6, then History tab). Rules in `.claude/rules/app.md`.
+Spec above stands, except:
 
-- **Draw rate**: adaptive instead of fixed ~30/s (user's choice): GUI takes ~25 % of
-  time whatever on screen.
+- **Draw rate**: adaptive instead of fixed ~30/s: GUI takes ~25 % of time whatever on screen.
 - **`tracks` signal** carries the capture time too, `(snapshots, t)`; `([], None)` clears.
   `TRACK_EN` defaults to True.
-- **Detection dots**: coarse ~5 px image per plot, not scatter. Blocky; kept (user's
-  choice). Four age steps at alpha 0.3 / 0.2 / 0.12 / 0.06.
-- **Track list**: default (white) Qt style (user's choice). Coasting rows are grey.
+- **Detection dots**: coarse ~5 px image per plot, not scatter. Blocky, kept. Four age steps at alpha 0.3 / 0.2 / 0.12 / 0.06.
+- **Track list**: default (white) Qt style. Coasting rows grey.
 - **History**: detections are white at 50 %, because yellow is the selection colour.
 
 Known limits:
@@ -652,9 +614,9 @@ detections per CPI), from the sessions' `index.csv`:
 | Signal | 42.3 | 23.2 ms | 26.6 ms | 4 % |
 | History | 44.3 | 21.1 ms | 28.8 ms | 9 % |
 
-- All under L3's 45.8; accepted. How 45.8 was measured (Record, machine) not recorded.
-- Fastest 10 % of loops took 20.6 ms, 17.5 ms on 2026-11-14 (1 fake target, tracker
-  off): ~3 ms per CPI is worker side (target synthesis, tracker), not drawing.
+- All under L3's 45.8; accepted.
+- Fastest 10 % of loops took 20.6 ms, 17.5 ms on 2026-11-14 (1 fake target, tracker off):
+  ~3 ms per CPI is worker side (target synthesis, tracker), not drawing.
 - Tracks tab adds ~2 ms per CPI over History: its draws (~8 ms, ~27/s) hold GIL
   while worker waits. If rate matters later: record on Config tab (draws
   nothing) for ceiling, then raise draw-cost multiplier 4 -> 6 (GUI <= ~17 %).
@@ -668,9 +630,9 @@ detections per CPI), from the sessions' `index.csv`:
 
 - State `[x, y, vx, vy]`, constant velocity. `x = r sin(theta)`, `y = r cos(theta)`:
   radar at origin, y along boresight, theta > 0 towards antenna B (`CLAUDE.md`).
-- Q: 6.3 block on (x, vx) and on (y, vy), with `TRACK_STD_A_XY` (10, from L0
-  exercise 3: covers linearization error). Cartesian state removes passing
-  geometry that set (r, v) value (3.3), so tune the two apart in L7.
+- Q: 6.3 block on (x, vx) and on (y, vy), with `TRACK_STD_A_XY` (10, from L0 exercise 3:
+  covers linearization error). Cartesian state removes the passing geometry that set the
+  (r, v) value (3.3), so tune the two apart in L7.
 - Units: `theta` in target dicts is degrees; filter works in radians.
 - Measurement and Jacobian:
 
@@ -686,8 +648,8 @@ detections per CPI), from the sessions' `index.csv`:
   `SNR_ch` = `snr_db` (5). Triangle + TDM "both" sums two looks (up and down phasors):
   sigma_theta / sqrt(2). Floor sigma_theta at `TRACK_STD_THETA_MIN_DEG` (0.5 deg) for
   calibration error.
-  - Clamp `cos(theta)` at 0.5: theta is measured one, near +-90 deg (spurs read
-    60-75 deg) R would blow up.
+  - Clamp `cos(theta)` at 0.5: theta is measured, near +-90 deg (spurs read 60-75 deg) R
+    would blow up.
   - 0.5 deg suits fake targets. On air expect 1-2 deg: psi0 set by walking reflector
     (G6 10.2), turntable curve leaves residual, near car wider than
     thermal sigma (4.5 m at 30 m is 8 deg). L7b sets it by NIS.
@@ -701,11 +663,10 @@ detections per CPI), from the sessions' `index.csv`:
 - **Stop-coast changes** (6.5 sets v to 0 below one bin with MTI on). Notch is on
   *radial* speed; in (x, y) target can sit in it while moving: walker at 1.5 m/s
   has |v_r| < 0.5 m/s whenever heading within ~20 deg of sideways, for as long as
-  that lasts (~14 s around closest approach on straight pass 30 m off). So: if
-  track's speed `hypot(vx, vy)` under one bin it stopped: zero velocity. Otherwise
-  crossing: coast on its velocity for `TRACK_STOP_COAST_S`. Sideways walker still
-  outlasts 5 s, comes back under new ID. Accepted, it is what MTI costs. Test (o)
-  with MTI on shows it.
+  that lasts (~14 s around closest approach on straight pass 30 m off). So: track speed
+  `hypot(vx, vy)` under one bin = stopped, zero velocity. Otherwise crossing: coast on its
+  velocity for `TRACK_STOP_COAST_S`. Sideways walker still outlasts 5 s, returns under new
+  ID. Accepted, MTI cost. Test (o) with MTI on shows it.
 
 ### 9.2 Tests (same file)
 
@@ -762,8 +723,8 @@ Rules in `.claude/rules/tracking.md`. The spec above stands, except:
 | Many false tracks | SPRT track score (Blackman), or a minimum `snr_db` to start a track (gtrack's `setSNRThre`) |
 | Weak far targets never confirm | Track-before-detect (research topic, skip) |
 
-Adaptive Q must trigger before gate rejects detection, else track lost with
-Q unchanged. Clutter associated to track looks like manoeuvre, can trigger it too.
+Adaptive Q must trigger before gate rejects detection, else track lost with Q unchanged.
+Clutter associated to track looks like manoeuvre, can trigger it too.
 
 ---
 
@@ -792,8 +753,10 @@ Q unchanged. Clutter associated to track looks like manoeuvre, can trigger it to
 
 ## 12. L7 - real targets
 
-- **L7a, (r, v), on K6's recordings** (Phase 6 field day 1: cars, people, bikes, a quiet
-  stretch; software mode and fabric /8):
+K6 never ran, K11 only as partial runs (`TODO.md`, K11). L7a and L7b-partial run on
+those; K6- and psi0-dependent items not run.
+
+- **L7a, (r, v), on K11's partial runs** (TDM, fabric /8; originally K6's recordings):
   - approaching car reads v < 0;
   - tune `sa`, `sr`, `sv` by NIS (`replay --track --set TRACK_STD_A=...`): mean NIS ~2 on steady targets, per
     class (cars likely need a larger `sr`, 6.3);
@@ -808,19 +771,27 @@ Q unchanged. Clutter associated to track looks like manoeuvre, can trigger it to
       `R = 2 h_radar h_target / (n lambda)`: for 1.5 m and 1.0 m, at 58, 29, 19 m...
       Beyond 58 m there is one last lobe (peak ~116 m), then the R^-8 fall-off (G6 1.3).
       Person spans many heights, blurs it; car's low reflection points do not.
-      K6's range walk (G6 7, step 5) shows ripple in `snr_db`. Walker can sit in
+      A range walk would show ripple in `snr_db`. Walker can sit in
       fade longer than `TRACK_DELETE_S`: count those ID losses before raising it.
     - **Slow tracks on vegetation** in wind (Section 10).
-  - K6's padded recording (G6 7, step 6) is SNR field day 2 will have: check
-    confirmation and ID hold survive there, not only at grid's 30 dBi.
-- **L7b, (x, y), on field day 2's recordings** (patches on air, TDM, psi0 set): person
+- **L7b-partial, (x, y), on K11's TDM partial runs** (psi0 unset, no ground truth):
+  - `TRACK_STD_THETA_MIN_DEG` by theta NIS: uncalibrated angle needs 4-8 deg (9.3).
+  - EKF vs KF (`TRACK_FORCE_RV`) on same detections: confirmed life and splits. EKF
+    should hold what KF holds once the floor fits.
+  - Path straightness on the PPI: psi0 error mostly rotates the map (G6 10.2), so a
+    straight path stays straight. Bends or zigzags = angle noise or splits, not psi0.
+  - `stop_if_slow` for crossing walkers (Section 10 row), if a session has one.
+  - psi0 offline: if a session has a radial run along boresight (L7a labels), the
+    median psi of its moving detections is psi0 (same method as G6 10.2, lower SNR).
+    Valid for these recordings only.
+- **Full L7b, (x, y)**, not run (needs psi0 set): person
   walking known line and car along road trace their paths on PPI; NEES and NIS
-  are sane; sideways lag is judged against test (m).
+  are sane; sideways lag is judged against test (m). Plus L7a on sawtooth recordings
+  and ID hold at patch-class SNR (own rig is patch-class).
 
-Done when both hold. Phase 7 closes then.
+Phase 7 closes when L7a and L7b-partial hold. Full L7b not run.
 
 ## 13. What moved from Phase 6
 
-K3 became L1-L4; K11's tracker became L5; K11's field day 2 stays in Phase 6, feeds L7b.
-G6 13.3 (tracking reading) became Section 4, and the 2026-09-30 research note
-`docs/tracking_algorithms.md` was folded into Sections 2-4 and 10.
+K3 became L1-L4; K11's tracker became L5; K11's partial runs feed L7. G6 13.3 (tracking
+reading) became Section 4. `docs/tracking_algorithms.md` folded into Sections 2-4 and 10.

@@ -1,18 +1,20 @@
 # ANTSDR FMCW Radar
 
-FMCW radar at **5.8 GHz** on an ANTSDR E200 (Zynq + AD9361). Two tracks run in parallel:
+FMCW radar at **5.8 GHz**, built on an ANTSDR E200 (Zynq + AD9361).
+Recordings in `data/sessions/` (git-ignored) hold all E200 IQ data, replayable without a
+board. Repo freezes after Phases 6/7 (tag `e200-final`, write-up base, TODO "Freeze + split").
 
 1. **Python radar** - reusable `common` DSP/GUI core, `offline` simulation, `online` (live SDR) path.
-2. **PL fabric offload** - custom HDL in forked firmware stack moving chirp generation,
-   dechirp and decimation into FPGA (fabric mode, `FABRIC_DECHIRP_EN`). Goal: make it default.
+2. **PL fabric offload** on the E200 - custom HDL in forked firmware stack moving chirp
+   generation, dechirp and decimation into FPGA (fabric mode, `FABRIC_DECHIRP_EN`).
+   Proven on air.
 
 **Terminology:** *offline* = simulation / soft model. *online* = real-time hardware.
 
 **`TODO.md` is the roadmap and authority on status** - read before planning work.
-It tracks **unfinished work only**: closed part = one line there. Conclusions go
-where loaded: each rule with one-line reason into area's rule file (this file
-if project-wide). Measurements and history into `docs/` or commit message. No narrative
-growing back in `TODO.md`.
+It tracks **unfinished work only**: closed part = one line. Rules (one-line reason each)
+go into the area's rule file (this file if project-wide). Measurements and history go into
+`docs/` or commit message. No narrative in `TODO.md`.
 User goal is learning RF engineering so Part K favours hands-on RF over more FPGA work.
 
 ## Where knowledge lives
@@ -26,7 +28,7 @@ User goal is learning RF engineering so Part K favours hands-on RF over more FPG
 | `.claude/rules/tracking.md` | Tracker: KF / EKF filter interface, conventions, speed rules, test oracles | `tracking.py`, `test_tracking.py`, `scripts/tracking/` |
 | `.claude/rules/hdl.md` | Firmware/HDL, register map, hardware rules, fabric control, decimator, 2R2T, J30 | `firmware/**`, `scripts/bringup/`, `fabric_regs.py`, `fabric_ctl.py` |
 | `docs/rf_and_regulatory.md` | AD9361 RF numbers, bench and field results, PTS/EMF rules, link budget | On demand |
-| `docs/*Guide*.md` | Phase specs (Phases 6 and 7 active, 1-5 in `archive/`) | On demand |
+| `docs/*Guide*.md` | Phase specs (6 and 7 closed, 1-5 in `archive/`) | On demand |
 
 **Before discussing or planning in an area, read its rule file** even with no code open.
 
@@ -35,7 +37,7 @@ User goal is learning RF engineering so Part K favours hands-on RF over more FPG
 ```
 src/python/                 # import root
   common/
-    config.py    # RadarConfig dataclass — ALL parameters (source of truth)
+    config.py    # RadarConfig dataclass - ALL parameters (source of truth)
     fabric_regs.py # fmcw_core register map (offsets, CTRL bits, MAGIC) + register_image(cfg):
                  #   the ONLY encoder of RadarConfig -> register values (chirp_ftw, _u32)
     dsp.py       # pure DSP: generate_chirp(_sequence), estimate_chirp_offset,
@@ -45,36 +47,31 @@ src/python/                 # import root
                  #   spectrogram, CPIContext, build_cpi_context, process_cpi,
                  #   iq_from_raw (int16 block -> complex64; live and replay both use it)
     gui.py       # RadarDisplay (PySide6 + pyqtgraph), tabs Tracks / Signal / History /
-                 #   Config; update*() only take data in, one timer draws the current
-                 #   tab; set_playback_mode() + PlayerBar (the playback toolbar)
-    gui_tracks.py # Tracks-tab parts: TrackStore (no Qt), TrackLayer, DotImage (fading
-                 #   detection dots), TrackTableModel (track list)
+                 #   Config; one timer draws current tab; set_playback_mode() + PlayerBar
+    gui_tracks.py # Tracks-tab parts: TrackStore (no Qt), TrackLayer, DotImage,
+                 #   TrackTableModel
     tracking.py  # Tracker (GNN): KF on (r, v), EKF on (x, y) with TDM_EN
   offline/
-    soft_model.py        # SoftFMCWModel — target/noise/impairment sim, __main__ entry
+    soft_model.py        # SoftFMCWModel - target/noise/impairment sim, __main__ entry
     profile_cpi.py       # K1: median ms per process_cpi stage + apply_if vs fake-target
                          #   count (staged mirror of process_cpi, asserted equal to it)
     profile_gui.py       # L4: RadarDisplay ms per CPI (intake, draw) per tab and mode,
                          #   offscreen, synthetic frames, one process per cell
     replay.py            # K2: recorded session -> prepare_block -> process_rx_data;
                          #   --check compares with detections.jsonl, exact. No libiio
-                         #   needed (never imports online.sdr). Player = random access
-                         #   to any block; replay() walks it in order
+                         #   needed. Player = random access to any block; replay() walks in order
     playback.py          # K2 visual playback: PlaybackWorker (QThread, owns a Player)
-                         #   + RadarDisplay in playback mode + PlayerBar
   online/
-    sdr.py         # AntSDR: connect/find_device in __init__; attrs+buffers in start();
-                   #   read_raw_block() -> (int16 block, capture t), read_block() =
-                   #   dsp.iq_from_raw of it; 2 kernel RX buffers
+    sdr.py         # AntSDR (.claude/rules/sdr.md); read_raw_block() -> (int16 block,
+                   #   capture t), read_block() = dsp.iq_from_raw of it
     block_clock.py # BlockClock: RX block capture midpoint from refill() entry times
-                   #   (.claude/rules/sdr.md)
     capture.py     # capture_rx_data(): read_raw_block -> Recorder.write_block ->
                    #   prepare_block(): TargetSim.apply -> frame_sync_linear
                    #   (fabric mode: FABRIC_FRAME_TRIM slice -> TargetSim.apply_if, no sync)
     recorder.py    # K2 Recorder: session dir = session.json, blocks.bin, index.csv,
-                   #   detections.jsonl (Phase 6 guide Section 3); written to
-                   #   data/sessions/<timestamp>/ (Record checkbox in the Tracks tab toolbar)
-    target_sim.py  # FakeTarget / TargetSim — moving fake targets: apply() on raw RX (roll delay),
+                   #   detections.jsonl (Phase 6 guide Section 3) in
+                   #   data/sessions/<timestamp>/ (Record checkbox, Tracks tab)
+    target_sim.py  # FakeTarget / TargetSim - moving fake targets: apply() on raw RX (roll delay),
                    #   apply_if() on the fabric IF stream (beat-tone synthesis)
     processing.py  # process_rx_data(): stateless mix_signal + process_cpi wrapper
                    #   (skips mix_signal when FABRIC_DECHIRP_EN); spectrograms() for
@@ -84,8 +81,8 @@ src/python/                 # import root
   tests/           # board-free suites (test_dsp, test_soft_model, test_target_sim, test_recorder,
                    #   test_fabric_ctl, test_tracking, test_block_clock,
                    #   test_gui (offscreen Qt)), each run as __main__
-docs/              # AntSDR_Phase6_Antennas_Angle_Guide.md (Part K spec, active),
-                   #   AntSDR_Phase7_Tracking_Guide.md (Part L spec, tracking, active),
+docs/              # AntSDR_Phase6_Antennas_Angle_Guide.md (Part K spec, closed),
+                   #   AntSDR_Phase7_Tracking_Guide.md (Part L spec, tracking, closed),
                    #   firmware-branch-workflow.md, rf_and_regulatory.md,
                    #   rf-power-and-spectrum-sweden.pdf, fmcw_fabric_architecture.svg,
                    #   datasheets/, archive/ (Phase 1-5 guides)
@@ -124,8 +121,8 @@ python -m offline.replay <dir> [--check | --track] [--set TRACK_X=V]  # headless
 python run_tests.py [-v] [name]     # all board-free test suites (name = substring filter)
 ```
 
-Antenna sims run in openEMS own venv (`~/opt/openEMS/venv`, built from source)
-not `.venv`: see `scripts/antenna_design/README.md`.
+Antenna sims run in openEMS venv (`~/opt/openEMS/venv`), not `.venv`: see
+`scripts/antenna_design/README.md`.
 
 ## Key classes / functions
 
@@ -133,7 +130,7 @@ not `.venv`: see `scripts/antenna_design/README.md`.
   source for parameter values**. `describe()` prints them with derived values.
   Fields carry `metadata` (`label`/`unit`/`scale`/`group`, optional `readonly`) that GUI
   config tab auto-generates its form from - tagged field = GUI row for free.
-  `MAX_RANGE` / `MAX_VELOCITY` are `@property` (recomputed per access. `MAX_VELOCITY` is
+  `MAX_RANGE` / `MAX_VELOCITY` are `@property` (recomputed per access, `MAX_VELOCITY`
   triangle-aware via `T_rep`) and so are I5 rate properties `FS_IF`, `SWEEP_LEN`
   (rounded down to multiple of 8 when decimating), `T_EFF = SWEEP_LEN / FS`, `N_IF`,
   `EFFECTIVE_RANGE`, with `MAX_RANGE = min(MAX_RANGE_M, EFFECTIVE_RANGE)`. Range and velocity
@@ -144,14 +141,14 @@ not `.venv`: see `scripts/antenna_design/README.md`.
   construct new one and swap reference. (Only exception: `config.MTI_EN`, written per-CPI
   by worker so live checkbox survives config swaps.)
 
-## Signal processing conventions — do not change these
+## Signal processing conventions - do not change these
 
 ### IF mixing
 `IF = TX * conj(RX)` (`mix_signal`) - positive beat frequency for positive range. Swapping to
 `conj(TX) * RX` flips range beats negative and kills all detections via `pos` mask.
 
 ### Doppler sign
-`apply_doppler_shift` uses `exp(-j*2π*f_d*t)` (minus sign). Plus sign gives measured
+`apply_doppler_shift` uses `exp(-j*2*pi*f_d*t)` (minus sign). Plus sign gives measured
 velocity = -v_true. Minus matches stop-and-hop model where slow-time frequency =
 +f_d for approaching target.
 
@@ -166,12 +163,13 @@ towards antenna B (`FakeTarget.theta0` same). Opposite to textbook bc
   bump pointers **bottom-up**. Feature branches (`feature/chirp-nco`, `feature/fabric-dechirp`,
   ...) exist in `hdl` only.
 - **Do not run `resetGit.sh`** - strips MicroPhase patches and fork checkpoints.
-- Fabric cutover waited for Parts F+G on real RF. Both passed in software mode so unblocked.
-  Rule stands: never debug new RF and new HDL at same time.
+- Never debug new RF and new HDL at same time.
 
 ## RF safety
 
 Applies the moment anything is radiated. Cable/attenuator work (Part F) unregulated.
+SRD cap, fc window and pad rule apply to any radar. AD9361 abs max and `SDR_TX_GAIN_DB`
+values are E200-specific.
 
 - **RF input absolute maximum is +2.5 dBm peak.** With `SDR_TX_GAIN_MAX_DB = 0.0` mistyped
   gain puts ~+6.5 dBm straight at RX port over absolute max so **pads are now the
@@ -179,16 +177,15 @@ Applies the moment anything is radiated. Cable/attenuator work (Part F) unregula
   actually in line before raising `SDR_TX_GAIN_DB`.
 - TX gain **clamped** in `start()` to `SDR_TX_GAIN_MAX_DB` (warns, no raise). Clamp is
   **0.0 dB** so full TX power (~+6.5 dBm at 5.8 GHz) reachable:
-  with physical attenuators on bench software ceiling only got in the way.
-  So **EIRP guard is now operator and pads, not code** -
+  So **EIRP guard is operator and pads, not code** -
   read `docs/rf_and_regulatory.md` before radiating and set `SDR_TX_GAIN_DB` by hand.
 - SRD route with **16 dBi TX sector** (Ubiquiti AM-5G16-120, used in Part G):
   EIRP = port - losses + 16 dBi <= 14 dBm. Ignoring losses port must be **<= -2 dBm**:
   `SDR_TX_GAIN_DB` ~ **-9 dB** (full power ~+6.5 dBm). Counting Part G TX chain (2 m
   HF240 1.9 dB measured in K4 + VBFZ filter ~1.4 dB. One unit measured 1.8 so 1.4 errs
   safe) port may reach +1.3 dBm: **-5.2 dB**
-  (Part G planned -5.7 from 1.4 dB datasheet cable figure. Start at -15 dB and walk up). Clamp is 0.0 dB and enforces nothing so set
-  gain by hand. If unattended/long radiated run is ever left running put ceiling
+  (Part G planned -5.7 from 1.4 dB datasheet cable figure. Start at -15 dB and walk up).
+  Clamp is 0.0 dB and enforces nothing so set gain by hand. If unattended/long radiated run is ever left running put ceiling
   into `SDR_TX_GAIN_MAX_DB` for that session, don't trust the field.
 - **Legal fc window** for 50 MHz chirp: 5.750-5.850 GHz (SRD) or 5.675-5.825 GHz
   (amateur). Room for trimming fc to PCB batch eps_r (Phase 6 guide 9.4).

@@ -12,10 +12,10 @@ paths:
 
 Four nested forks, all on branch `e200-custom`: `antsdr-fmcw-radar -> firmware/ ->
 plutosdr-fw/ -> hdl/` (+ linux/, u-boot, buildroot). Read `docs/firmware-branch-workflow.md`
-before touching submodules. Architecture: chirp NCO and dechirp in fabric, Ethernet carries IF
-samples, no frame sync; every bypass bit defaults to the software path; `dsp.py` is the golden
-model the fabric output is verified against sample-for-sample. Specs: `docs/archive/AntSDR_Phase4_Chirp_NCO_TX_Guide.md` (NCO, dechirp),
-`docs/archive/AntSDR_Phase5_IF_Decimation_Guide.md` (decimation).
+before touching submodules. Chirp NCO and dechirp in fabric, Ethernet carries IF samples, no
+frame sync; every bypass bit defaults to the software path; `dsp.py` is the golden model
+(sample-for-sample). Specs: `docs/archive/AntSDR_Phase4_Chirp_NCO_TX_Guide.md` (NCO,
+dechirp), `docs/archive/AntSDR_Phase5_IF_Decimation_Guide.md` (decimation).
 
 ## Layout and build
 
@@ -28,16 +28,15 @@ model the fabric output is verified against sample-for-sample. Specs: `docs/arch
   **`Makefile` `M_DEPS` is manual**: list every source *and* init file, or `make` misses the edit.
 - AXI-Lite base **0x43C10000**. MAGIC bumps on every register-map change (`RXT1` -> `FMC1` ->
   `FMC3` -> `FMC4` -> `FMC5`); `common/fabric_regs.py` must match `C_MAGIC`. On hardware: **FMC5**.
-- **The Vivado IP cache can ship a stale `fmcw_core`.** The ADI scripts keep a shared cache of
-  OOC synthesis (on by default) in `hdl/ipcache`, which `make clean` / `clean-all` never touch,
-  and the cache key of a BD module reference covers `fmcw_core.vhd` and its generics only, not
-  the files below it. So `system_bd.tcl` md5s every `src/**/*.vhd` and `*.txt` into the unused
-  generic `G_SRC_HASH` (logged as `fmcw_core G_SRC_HASH = ...`): any edit gets a new key. After a build,
+- **The Vivado IP cache can ship a stale `fmcw_core`.** ADI scripts cache OOC synthesis in
+  `hdl/ipcache` (`make clean` never touches it), keyed on `fmcw_core.vhd` and its generics
+  only, not files below it. So `system_bd.tcl` md5s every `src/**/*.vhd` and `*.txt` into the
+  unused generic `G_SRC_HASH` (logged as `fmcw_core G_SRC_HASH = ...`): any edit gets a new key. After a build,
   `e200.runs/system_fmcw_core_0_0_synth_1/system_fmcw_core_0_0.vds` must *not* say
   `Using cached IP synthesis design`. Fallbacks: delete the `fmcw_core` entries
   (`grep -l fmcw_core ipcache/*/*/*/*.xci`, root-owned after `sudo -E make`) or build with
-  `ADI_USE_OOC_SYNTHESIS=n`. MAGIC cannot tell such builds apart (the folded FIR kept the map
-  and FMC4); the DSP count in the utilization report can (99 vs 123).
+  `ADI_USE_OOC_SYNTHESIS=n`. MAGIC cannot tell such builds apart (folded FIR kept FMC4);
+  the DSP count in the utilization report can (99 vs 123).
 
 ## fmcw_core register map (FMC5, hardware-proven)
 
@@ -79,24 +78,24 @@ model the fabric output is verified against sample-for-sample. Specs: `docs/arch
 - **DECHIRP_DELAY (`FABRIC_DECHIRP_DELAY`) is the TX->RX latency in samples, so it scales with
   FS.** Digital loopback:
   34 at 56.6 MSPS, 20 at 30.72 (both ~0.6 us). Real RF: 61 on cable (the loopback taps inside
-  the AD9361 chain); not yet confirmed with antennas (Part G ran in software mode). Measure with
+  the AD9361 chain) and on air (antennas, 2026-11-19/21). Measure with
   `dechirp_verify.py --sweep` (leakage peak into range bin 0) at every FS, starting at 0: above
   the true delay the beat goes negative, off the positive range axis, and the sweep just
   reports bin 0. Ignore the first sweep row (a stale block). `config.py` defaults to 61 (pure
   path delay, non-loopback) with 34 commented out: swap them when `SDR_LOOPBACK_EN` flips.
 - **DMA sync is a level, not a pulse.** `axi_dmac` SYNC_TRANSFER_START clears only on a beat
-  *accepted* with sync high in the same cycle, and cpack packs 2 samples per 64-bit beat, so a 1-sample pulse hit
-  a beat only by luck of pack phase (re-rolled every `start()` and by the IF_SEL switch).
-  `o_dma_sync` is held from the output period tag for 2 output valids (+1 cycle), counted on
-  `o_adc_valid`, so it is rate- and IF_SEL-latency-independent. The tag is `w_out_tag` (since
-  FMC4): the **pre-output-register** tag, muxed between the decimated and full-rate streams by
-  DECIM_SEL, so sync rises with the sample it
-  marks in both modes (one register later it opened a whole IF sample late at /8). Safe only
-  because `mixer_dechirp` gates its tag with its valid; ungated, the tag rides `delay_line`'s
-  held valid level and rises a cycle early. Result: with an even RX buffer the capture starts on
-  the tagged sample, trim 0 on every `start()` (measured in 2R2T and on the folded FIR); the
-  0-or-1 trim seen in I5 came from the odd buffer (even DMA buffers: `.claude/rules/sdr.md`). `FABRIC_FRAME_TRIM` stays 0. DECHIRP_DELAY
-  is pre-DMA, so dechirp alignment is unaffected.
+  *accepted* with sync high in the same cycle, and cpack packs 2 samples per 64-bit beat, so a
+  1-sample pulse hit a beat only by luck of pack phase (re-rolled every `start()` and by the
+  IF_SEL switch). `o_dma_sync` is held from the output period tag for 2 output valids (+1
+  cycle), counted on `o_adc_valid`, so it is rate- and IF_SEL-latency-independent. The tag is
+  `w_out_tag` (since FMC4): the **pre-output-register** tag, muxed between decimated and
+  full-rate streams by DECIM_SEL, so sync rises with the sample it marks in both modes (one
+  register later it opened a whole IF sample late at /8). Safe only because `mixer_dechirp`
+  gates its tag with its valid; ungated, the tag rides `delay_line`'s held valid level and
+  rises a cycle early. Result: with an even RX buffer the capture starts on the tagged sample,
+  trim 0 on every `start()` (2R2T and folded FIR); the 0-or-1 trim seen in I5 came from the
+  odd buffer (`.claude/rules/sdr.md`). `FABRIC_FRAME_TRIM` stays 0. DECHIRP_DELAY is pre-DMA,
+  so dechirp alignment is unaffected.
 - One sync per `refill()`: the DMA holds off until the first sync-tagged beat, then free-runs
   for the programmed length.
 - `mixer_dechirp` computes **IF = delayed_TX * conj(RX)**, the same convention as
@@ -149,10 +148,10 @@ Rejected, do not re-propose:
 - **Restart resets the decimation phase only** (`r_sel`, one flip-flop); the delay lines keep
   their history (safe: FIR, no feedback). Stage k+1 restarts on stage k's *tagged output*, not
   on the leg tag; a tag lane one stage late shows as "samples per leg drifting".
-- **Leg-boundary transient**: the delay lines are never cleared, so ~13 outputs after each
-  chirp boundary mix two legs (on a ramp:
-  excursions outside its range). `decimate_golden` reproduces it exactly; grade against the
-  model, never against "step 8". On a real IF it sits under the range window's edge.
+- **Leg-boundary transient**: delay lines never cleared, so ~13 outputs after each chirp
+  boundary mix two legs (on a ramp: excursions outside its range). `decimate_golden`
+  reproduces it exactly; grade against the model, never "step 8". On a real IF it sits under
+  the range window's edge.
 - **Golden model** `scripts/decimate_reference.py` (`load_taps`, `check_taps`,
   `hb_stage_golden`, `decimate_golden`): a restart-tagged input vetoes its own output and the
   tag lands on the next one, the only convention giving `N // 8` per leg for odd N.
@@ -163,11 +162,10 @@ Rejected, do not re-propose:
   first-drop index of 1 in the trim test.
 - **24 DSPs for I+Q** (folded FIR, `hdl` `feature/folded-fir`; total 99/220 = 27 core + 28
   `axi_ad9361` + 44 ADI FIRs). `halfband_decimate_stage` is a transposed FIR folding *after* the
-  multiplier:
-  each of the U/2 products feeds two chain adders (`tap`, `high - tap`). A DSP48E1 has no M
-  output and one post-adder, so Vivado gave every chain add+register its own slice (P = PCIN +
-  M) and duplicated the multiplier: 48 DSPs, U per channel. A DSP48 shares only on the *input*
-  side (pre-adder, `(x_a + x_b) * h`). Fix (option A): register the product (`r_prod`) and put
+  multiplier: each of the U/2 products feeds two chain adders (`tap`, `high - tap`). A DSP48E1
+  has no M output and one post-adder, so Vivado gave every chain add+register its own slice
+  (P = PCIN + M) and duplicated the multiplier: 48 DSPs, U per channel. A DSP48 shares only on
+  the *input* side (pre-adder, `(x_a + x_b) * h`). Fix (option A): register the product (`r_prod`) and put
   `use_dsp "no"` on the partial-sum chain (`r_delay_line_upper`): one slice per product, same
   arithmetic, +1 clock per stage. **Drop either and the count doubles.** The 3 extra clocks
   move the DMA sync across one more DAC strobe at one `period-framing` phase (adc 9), which
@@ -184,22 +182,22 @@ tightest spacing; `tb_fmcw_core` drives 1 in 16), data and tags bit-exact vs `de
 `decim_ramp_check.py` through /8 bit-exact vs `decimate_golden` with and without `--sync`, also
 on the folded FIR (needs the even RX buffer);
 `dechirp_verify.py --ab` /1 vs /8 matched; RE-CONFIGURE to T = 50 us, B = 25 MHz and triangle
-without a hang. STATUS bit1 mirror skipped (DECIM_SEL reads back).
+without a hang.
 
 ## Stock RX FIR decimator (upstream, bypassed)
 
 `rx_fir_decimator` is ADI's `ad_add_decimation_filter` (Xilinx `fir_compiler`, fixed /8, 128-tap
 `coefile_int.coe`), **upstream** of `fmcw_core`. Its `active` pin is `ADI_REG_GP_CONTROL` bit0 of
 the ADC core (`axi_ad9361/up_adc_gpio_out` bit 0 via `decim_slice`), written by the
-`cf_axi_adc` driver when the **`cf-ad9361-lpc` channel attr `sampling_frequency`** is set: phy
+`cf_axi_adc` driver when **`cf-ad9361-lpc` channel attr `sampling_frequency`** is set: phy
 rate -> factor 1, phy rate / 8 -> factor 8 (`decimation_factors_available = {1, 8}`, DT
-`adi,axi-decimation-core-available`). `active=0` is a pure `ad_bus_mux` passthrough of data
-*and* valid. The driver boots at factor 1, and `sdr.start()` pins the lpc rate to FS anyway:
+`adi,axi-decimation-core-available`). `active=0` = pure `ad_bus_mux` passthrough of data
+*and* valid. Driver boots at factor 1, and `sdr.start()` pins the lpc rate to FS anyway:
 the NCO advances on `dac_valid_i0` at full rate, so factor 8 would alias the chirp. Without the
 DT property the lpc write is **not** rejected: it falls through to `clk_set_rate(RX_SAMPL_CLK)`
 on the AD9361. `phy.filter_fir_en` is the AD9361's internal FIR, unrelated. Not reusable for
-I5 (wrong side of the mixer). The two unused ADI filter pairs (44 DSPs) can be deleted once the
-FFT work needs DSPs (Phase 5 guide 4.2 has the reviewed recipe).
+I5 (wrong side of the mixer). The two unused ADI filter pairs (44 DSPs) can be deleted if
+DSPs run short (Phase 5 guide 4.2).
 
 ## 2R2T mode (K0)
 
