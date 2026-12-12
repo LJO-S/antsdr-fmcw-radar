@@ -647,8 +647,10 @@ def ekf_nees(a_snr_db, a_r0, a_t_end, a_runs=200, a_kind="up", a_seed=SEED):
     Port of ex3_ekf_ukf.py: (x, y) target, DWNA truth, random heading per run (fixed
     heading = same sideways-velocity error every run), measured as (r, theta, v_r)
     with filter's own R. kind "up" so range coupling is live.
+    Floor fixed at 0.5 deg: checks filter maths at SNR-limited angle noise, not the
+    field-tuned default floor (tracking.md "Tests").
     """
-    cfg = RadarConfig()
+    cfg = RadarConfig(TRACK_STD_THETA_MIN_DEG=0.5)
     n_steps = int(a_t_end / np.mean(EKF_DT))
     nees = np.zeros((a_runs, n_steps))
     times = np.zeros((a_runs, n_steps))

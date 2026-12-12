@@ -402,8 +402,9 @@ class RadarConfig:
             "group": "tracking",
         },
     )
+    # Floor on EKF angle std (L7b: body extent, multipath, calibration residual)
     TRACK_STD_THETA_MIN_DEG: float = field(
-        default=0.5,
+        default=4.0,
         metadata={
             "label": "THETA Std",
             "unit": "deg",

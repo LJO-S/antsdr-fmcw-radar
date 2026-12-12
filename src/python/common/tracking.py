@@ -116,7 +116,11 @@ class CvKalmanFilter:
 
         self.R = np.diag([a_cfg.TRACK_STD_R**2, a_cfg.TRACK_STD_V**2])
 
+        # Normalized innovation squared of last update
         self.nis = 0.0
+        # Last update's innovation (2,) and covariance (2, 2)
+        self.y = None
+        self.S = None
 
         # One H per detection kind, read-only
         self._Hs = {
@@ -228,8 +232,13 @@ class CvKalmanFilter:
         # Calc NIS
         nis = np.einsum("ni,nij,nj->n", y, Si, y)
 
-        for f, xi, Pi, ni in zip(a_filters, x_new, P_new, nis.tolist()):
-            f.x, f.P, f.nis = xi, Pi, ni
+        # S kept for tracker tuning (y_r^2 / S_rr etc.) & not used by the filter
+        S = np.empty_like(P)
+        S[:, 0, 0], S[:, 1, 1] = s_rr, s_vv
+        S[:, 0, 1] = S[:, 1, 0] = s_rv
+
+        for f, xi, Pi, ni, yi, Sk in zip(a_filters, x_new, P_new, nis.tolist(), y, S):
+            f.x, f.P, f.nis, f.y, f.S = xi, Pi, ni, yi, Sk
         v = x[:, 1] + y_v
         return v, z[:, 0] - c * v, nis
 
@@ -345,6 +354,9 @@ class CvExtendedKalmanFilter:
         self.P = None
 
         self.nis = 0.0
+        # Last update's innovation (3,) [r, theta rad, v_r] and covariance (3, 3)
+        self.y = None
+        self.S = None
 
         self.R = np.eye(3)  # placeholder
 
@@ -523,8 +535,10 @@ class CvExtendedKalmanFilter:
         nis = np.einsum("ni,ni->n", y, np.linalg.solve(S, y[..., None])[..., 0])
 
         # Save new values
-        for f, xi, Pi, ni, Ri in zip(a_filters, x_new, P_new, nis.tolist(), R):
-            f.x, f.P, f.nis, f.R = xi, Pi, ni, Ri
+        for f, xi, Pi, ni, Ri, yi, Si in zip(
+            a_filters, x_new, P_new, nis.tolist(), R, y, S
+        ):
+            f.x, f.P, f.nis, f.R, f.y, f.S = xi, Pi, ni, Ri, yi, Si
 
         # Return unrolled v & coupling-corrected r
         v = hx[:, 2] + y[:, 2]
